@@ -1,0 +1,231 @@
+"""Simulador 2D de difusión, decaimiento exponencial, exposición y mortalidad (§7 y §8)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import math
+from typing import Mapping
+
+import numpy as np
+
+
+def calibrar_kappa(
+    dosis_etiqueta_l_m2: float,
+    mortalidad_objetivo: float = 0.90,
+    lam: float = 1.0 / 600.0,
+    dt: float = 10.0,
+) -> float:
+    """Calibra κ [m²/(L·s)] para que una dosis de etiqueta produzca la mortalidad reportada (§8).
+
+    Considera una celda homogénea que recibe un pulso superficial ``dosis_etiqueta_l_m2`` (L/m²)
+    y decae como ``exp(-λ·t)`` en pasos ``dt``. La exposición acumulada discreta resultante es:
+    ``E_ref = dosis_etiqueta_l_m2 · dt / (1 - exp(-λ·dt))``, de donde
+    ``κ = -ln(1 - mortalidad_objetivo) / E_ref``.
+    """
+    if dosis_etiqueta_l_m2 <= 0.0:
+        raise ValueError("dosis_etiqueta_l_m2 debe ser positiva.")
+    if not (0.0 < mortalidad_objetivo < 1.0):
+        raise ValueError("mortalidad_objetivo debe estar en el intervalo abierto (0, 1).")
+    if lam <= 0.0 or dt <= 0.0:
+        raise ValueError("lam y dt deben ser positivos.")
+
+    e_ref = dosis_etiqueta_l_m2 * dt / (1.0 - math.exp(-lam * dt))
+    return -math.log(1.0 - mortalidad_objetivo) / e_ref
+
+
+@dataclass(frozen=True)
+class ParametrosSimulador:
+    """Parámetros físicos y numéricos del simulador (§7 y §8)."""
+
+    dx: float = 25.0
+    D: float = 5.0
+    dt: float = 10.0
+    lam: float = 1.0 / 600.0
+    t_cola: float = 1800.0
+    kappa: float = 1.0
+    frontera: str = "abierta"
+
+    def __post_init__(self) -> None:
+        if self.dx <= 0.0:
+            raise ValueError("dx debe ser positivo.")
+        if self.D < 0.0:
+            raise ValueError("D no puede ser negativo.")
+        if self.dt <= 0.0:
+            raise ValueError("dt debe ser positivo.")
+        if self.lam < 0.0:
+            raise ValueError("lam no puede ser negativo.")
+        if self.t_cola < 0.0:
+            raise ValueError("t_cola no puede ser negativo.")
+        if self.kappa < 0.0:
+            raise ValueError("kappa no puede ser negativo.")
+        if self.frontera not in ("abierta", "cerrada"):
+            raise ValueError("frontera debe ser 'abierta' o 'cerrada'.")
+        if self.r > 0.25 + 1e-12:
+            raise ValueError(
+                f"Condición de estabilidad violada: r = D·dt/dx² = {self.r:.4f} > 0.25. "
+                "Reduce dt o D, o aumenta dx."
+            )
+
+    @property
+    def r(self) -> float:
+        """Número de difusión adimensional r = D·Δt / Δx²."""
+        return self.D * self.dt / (self.dx * self.dx)
+
+    @property
+    def vida_media_s(self) -> float:
+        """Vida media del insecticida en segundos: ln(2) / λ."""
+        if self.lam == 0.0:
+            return math.inf
+        return math.log(2.0) / self.lam
+
+
+@dataclass
+class ResultadoSimulacion:
+    """Salida de una corrida del simulador de concentración."""
+
+    C_final: np.ndarray
+    E: np.ndarray
+    E_fuga: float
+    s: np.ndarray
+    n_pasos: int
+    t_ini: float
+    t_max: float
+    tiempos_muestreo: list[float] = field(default_factory=list)
+    historial_C: list[np.ndarray] = field(default_factory=list)
+
+
+def deposito_a_aporte(litros: float, dx: float) -> float:
+    """Convierte volumen depositado ΔV (L) en aporte superficial A = ΔV / Δx² (L/m²)."""
+    if dx <= 0.0:
+        raise ValueError("dx debe ser positivo.")
+    if litros < 0.0:
+        raise ValueError("litros no puede ser negativo.")
+    return float(litros) / (dx * dx)
+
+
+def paso_difusion(
+    C: np.ndarray,
+    r: float,
+    lam: float,
+    dt: float,
+    A: np.ndarray | None = None,
+    frontera: str = "abierta",
+) -> tuple[np.ndarray, float]:
+    """Ejecuta un paso temporal Δt de difusión 2D + decaimiento multiplicativo + aporte (§7).
+
+    Ecuación:
+        C^{t+1} = [ C^t + r · (Σ_vecinas C^t - 4 · C^t) ] · exp(-λ · Δt) + A^t
+
+    Devuelve ``(C_siguiente, F_borde)``, donde ``F_borde`` es la concentración fugada por
+    el perímetro en este paso (0.0 si ``frontera == 'cerrada'``).
+    """
+    if r < 0.0 or r > 0.25 + 1e-12:
+        raise ValueError(f"r debe estar en [0, 0.25]; se recibió {r}.")
+    if frontera not in ("abierta", "cerrada"):
+        raise ValueError("frontera debe ser 'abierta' o 'cerrada'.")
+
+    decay = math.exp(-lam * dt)
+
+    if frontera == "abierta":
+        up = np.zeros_like(C)
+        dn = np.zeros_like(C)
+        lt = np.zeros_like(C)
+        rt = np.zeros_like(C)
+        up[1:, :] = C[:-1, :]
+        dn[:-1, :] = C[1:, :]
+        lt[:, 1:] = C[:, :-1]
+        rt[:, :-1] = C[:, 1:]
+        laplaciano = up + dn + lt + rt - 4.0 * C
+        # Las celdas de esquina tienen m_ext = 2 (se suman en fila borde y columna borde)
+        fuga_borde = float(
+            r * decay * (C[0, :].sum() + C[-1, :].sum() + C[:, 0].sum() + C[:, -1].sum())
+        )
+    else:
+        padded = np.pad(C, pad_width=1, mode="edge")
+        laplaciano = (
+            padded[:-2, 1:-1]
+            + padded[2:, 1:-1]
+            + padded[1:-1, :-2]
+            + padded[1:-1, 2:]
+            - 4.0 * C
+        )
+        fuga_borde = 0.0
+
+    C_next = (C + r * laplaciano) * decay
+    if A is not None:
+        C_next = C_next + A
+    return C_next, fuga_borde
+
+
+def calcular_supervivencia(E: np.ndarray, kappa: float) -> np.ndarray:
+    """Calcula la fracción de mosquitos que sobrevive en cada celda: s_c = exp(-κ · E_c) (§8)."""
+    if kappa < 0.0:
+        raise ValueError("kappa no puede ser negativo.")
+    return np.exp(-kappa * E)
+
+
+def simular_concentracion(
+    shape: tuple[int, int],
+    aportes_por_paso: Mapping[int, np.ndarray] | None,
+    params: ParametrosSimulador,
+    t_ini: float = 0.0,
+    t_fin: float = 7200.0,
+    C_inicial: np.ndarray | None = None,
+    guardar_historial: bool = False,
+    paso_muestreo_s: float = 60.0,
+) -> ResultadoSimulacion:
+    """Simula difusión, decaimiento, exposición acumulada E_c y supervivencia s_c (§7 y §8).
+
+    El horizonte temporal corre desde ``t_ini`` hasta ``t_max = t_fin + params.t_cola``.
+    """
+    if t_fin < t_ini:
+        raise ValueError("t_fin debe ser mayor o igual a t_ini.")
+
+    t_max = t_fin + params.t_cola
+    n_pasos = max(1, int(math.ceil((t_max - t_ini) / params.dt)))
+
+    C = (
+        np.array(C_inicial, dtype=float, copy=True)
+        if C_inicial is not None
+        else np.zeros(shape, dtype=float)
+    )
+    if C.shape != shape:
+        raise ValueError(f"C_inicial tiene forma {C.shape}, se esperaba {shape}.")
+
+    E = np.zeros(shape, dtype=float)
+    E_fuga = 0.0
+    r = params.r
+    cada_n = max(1, int(round(paso_muestreo_s / params.dt)))
+
+    tiempos_muestreo: list[float] = []
+    historial_C: list[np.ndarray] = []
+
+    aportes = aportes_por_paso or {}
+    for paso in range(n_pasos):
+        A = aportes.get(paso)
+        C, fuga_borde = paso_difusion(
+            C=C,
+            r=r,
+            lam=params.lam,
+            dt=params.dt,
+            A=A,
+            frontera=params.frontera,
+        )
+        E += C * params.dt
+        E_fuga += fuga_borde * params.dt
+        if guardar_historial and (paso % cada_n == 0 or paso == n_pasos - 1):
+            tiempos_muestreo.append(t_ini + (paso + 1) * params.dt)
+            historial_C.append(C.copy())
+
+    s = calcular_supervivencia(E, params.kappa)
+    return ResultadoSimulacion(
+        C_final=C,
+        E=E,
+        E_fuga=E_fuga,
+        s=s,
+        n_pasos=n_pasos,
+        t_ini=t_ini,
+        t_max=t_max,
+        tiempos_muestreo=tiempos_muestreo,
+        historial_C=historial_C,
+    )
