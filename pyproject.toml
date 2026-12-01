@@ -1,0 +1,16 @@
+[project]
+name = "aedesgen"
+version = "0.1.0"
+description = "AedesGen: optimización de rutas de fumigación contra Aedes aegypti con algoritmos genéticos"
+requires-python = ">=3.11"
+dependencies = [
+    "pyyaml>=6.0",
+    "pytest>=8.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+markers = [
+    "kg: enlaza una prueba unitaria con uno o más nodos del Knowledge Graph",
+]

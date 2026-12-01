@@ -1,0 +1,137 @@
+# Especificación formal del modelado de AedesGen (adenda y correcciones CoVe)
+
+Fecha: 2026-11-30 · Estado: borrador para aprobación  
+Documento base: [AedesGen_modelado_del_sistema.pdf](../AedesGen_modelado_del_sistema.pdf) (§§1–17)  
+Relacionado: [2026-11-30-knowledge-graph-design.md](./2026-11-30-knowledge-graph-design.md)
+
+## 1. Propósito
+
+Este documento complementa y formaliza `Docs/AedesGen_modelado_del_sistema.pdf`. Resuelve las
+inconsistencias matemáticas, ambigüedades de unidades y casos borde detectados durante la
+verificación CoVe, de modo que tanto la implementación (`aedesgen/`) como el Knowledge Graph (`kg/`)
+y la defensa ante el jurado se basen en una especificación única y sin contradicciones.
+
+---
+
+## 2. Resumen de correcciones respecto al PDF
+
+| # | Sección PDF | Problema detectado | Resolución adoptada |
+|---|---|---|---|
+| 1 | §7 vs. §9 | §7 dice que el químico que sale de la rejilla cuenta como desperdicio, pero $D$ en §9 solo sumaba celdas interiores | Se acumula la exposición fugada $E_{\text{fuga}}$ en el borde y se incluye en $D$ como riesgo $R = 0$ |
+| 2 | §7 y §14 | Con esquema explícito aditivo y $r = 0.25$, $-\lambda\Delta t C_c^t$ produce concentraciones negativas y error respecto a $\exp(-\lambda t)$ | Se adopta decaimiento multiplicativo $e^{-\lambda\Delta t}$ sobre el paso de difusión ($r \le 0.25$ suficiente y decaimiento exacto) |
+| 3 | §10 y §11 | $v_i$ en $P = 1/(1 + 10\sum v_i)$ no tenía fórmula y mezclaba litros con MXN | Se definen violaciones relativas adimensionales respecto a $V_{\text{tanque}}$, $Q_{\max}$ y $B$ |
+| 4 | §6, §7, §8 | Faltaban unidades canónicas, valores iniciales de $\Delta t$ y $D$, y horizonte $t_{\max}$ tras $h_{\text{fin}}$ | Se fijan unidades SI/L, $\Delta t$ por estabilidad, $D$ configurable y cola de simulación $t_{\text{cola}} = 30\text{ min}$ |
+| 5 | §6 | Sin regla para tramo que excede $h_{\text{fin}}$ ni para nodos con $m = 0$ salidas | No se inicia un tramo que supere $h_{\text{fin}}$; si $m = 0$ la ruta termina limpiamente en ese nodo |
+| 6 | §3 y §4 | Sin definición de $\text{agua}_c$/$\text{criaderos}_c$ ni renormalización de $w$ si falta capa opcional | Se especifican las transformaciones a $[0,1]$ y la renormalización de $w$ para mantener $\sum w = 1$ |
+| 7 | §7 | $C_c^t$ alternaba entre "cantidad" (L) y "concentración" | Se fija $C_c^t$ como concentración superficial ($\text{L/m}^2$) para que $\kappa$ sea invariante a $\Delta x$ |
+| 8 | §6, §11, §12 | Recorte a $[0,1)$ para $g$ y colisión del símbolo $k$ | Recorte a $[0, 1-\varepsilon]$ + `min(floor(g·m), m-1)`; tamaño de torneo renombrado a $k_{\text{torneo}} = 3$ |
+| 9 | §14 vs. §16 | §16 menciona pruebas de aptitud, ausentes en §14 | Se añaden las pruebas unitarias de aptitud y penalización en §8 de este documento |
+
+---
+
+## 3. Mapa de riesgo y capas (§3 y §4)
+
+Para cada celda $c$ de la rejilla de lado $\Delta x$ (por defecto $\Delta x = 25\text{ m}$):
+
+$$R_c = w_1 \cdot \text{río}_c + w_2 \cdot \text{agua}_c + w_3 \cdot \text{población}_c + w_4 \cdot \text{criaderos}_c \in [0, 1]$$
+
+- **Ríos ($\text{río}_c$):** $\text{río}_c = \exp(-d_c / \ell)$, donde $d_c$ es la distancia euclidiana del centroide de la celda $c$ al río o arroyo más cercano (en metros) y $\ell = 150\text{ m}$ (configurable).
+- **Cuerpos de agua ($\text{agua}_c$):** $\text{agua}_c = \exp(-d_{\text{agua},c} / \ell_{\text{agua}})$ (con $\ell_{\text{agua}} = \ell$ por defecto), donde $d_{\text{agua},c} = 0$ si la celda intersecta un cuerpo de agua. Queda en $[0, 1]$ por construcción.
+- **Población ($\text{población}_c$):** densidad poblacional proyectada a la celda desde las manzanas del Censo INEGI, normalizada a $[0, 1]$ dividiendo entre el máximo (o percentil 99 recortado a $1$ para evitar que un atípico aplaste el mapa).
+- **Criaderos ($\text{criaderos}_c$, opcional):** distancia exponencial $\exp(-d_{\text{criadero},c} / \ell_{\text{criadero}})$ o densidad de criaderos (llanteras, panteones, basureros) normalizada a $[0, 1]$.
+- **Renormalización de pesos cuando falta una capa opcional:** con todas las capas presentes, $w = (0.4, 0.2, 0.3, 0.1)$. Si en una ciudad no se dispone de la capa de criaderos, se fija $w_4 = 0$ y los pesos activos se renormalizan:
+  $$w_i' = \frac{w_i}{w_1 + w_2 + w_3}, \quad i \in \{1, 2, 3\}, \qquad \sum w_i' = 1$$
+- **Validación previa:** se exige $\sum_c R_c > 0$ al cargar una ciudad; si el mapa de riesgo fuera idénticamente cero, el cargador lanza error de datos antes de ejecutar el AG.
+
+---
+
+## 4. Unidades canónicas, grafo y decodificador (§5 y §6)
+
+### 4.1 Unidades internas
+Para evitar errores de conversión entre el grafo, el simulador y los objetivos:
+- Longitudes de aristas y celdas ($L$, $\Delta x$): **metros (m)**. Cuando se multiplican por $q_k$ (L/km) o $c_{\text{km}}$ (MXN/km), se usa explícitamente $L_{\text{km}} = L / 1000$.
+- Tiempos ($h_k$, $h_{\text{ini}}$, $h_{\text{fin}}$, $\Delta t$): **segundos (s)** (en interfaz y salidas se formatean como `HH:MM`).
+- Velocidad de operación ($v$): **m/s** (supuesto inicial configurable: $15\text{ km/h} \approx 4.17\text{ m/s}$).
+- Dosis ($q_k$): **L/km**; volúmenes ($Q$, $V_{\text{tanque}}$): **litros (L)**; costos ($K$, $B$): **MXN**.
+
+### 4.2 Casos borde del decodificador
+1. **Recorte de $g_{k,j} \in [0, 1)$:** tras cruza BLX-$\alpha$ y mutación gaussiana, cada gen $g_{k,j}$ se recorta a $[0,\; 1 - \varepsilon]$ (en Python: `np.clip(g, 0.0, np.nextafter(1.0, 0.0))`) y la selección de índice se protege como `min(int(np.floor(g * m)), m - 1)`.
+2. **Corte estricto en $h_{\text{fin}}$:** estando en una esquina en el instante $t$, si el tramo elegido tiene duración $\Delta t_{\text{tramo}} = L / v$ y $t + \Delta t_{\text{tramo}} > h_{\text{fin}}$, **no se inicia ese tramo** y la ruta termina en la esquina actual. Así toda ruta usa aristas completas y cumple $t_{\text{fin}} \le h_{\text{fin}}$ por construcción.
+3. **Nodos sin salida permitida ($m = 0$):** en grafos dirigidos recortados por un polígono puede existir un nodo con grado de salida 0. Si al llegar a una esquina $m = 0$ (incluso permitiendo vuelta en U), la ruta termina limpiamente en ese nodo sin error. Como buena práctica al cargar la ciudad (§5), se conserva la componente fuertemente conexa más grande del grafo vial (cuando sea representativa) para minimizar callejones sin salida artificiales del recorte.
+4. **Longitud efectiva $L_k$:** $L_k$ es la suma de las longitudes de los tramos **efectivamente recorridos** por la unidad activa $k$ (puede ser $0$ si $h_k$ está muy cerca de $h_{\text{fin}}$, o menor a $n$ tramos).
+
+---
+
+## 5. Simulador de concentración y exposición (§7 y §8)
+
+### 5.1 Concentración superficial e invarianza a $\Delta x$
+$C_c^t$ representa la **concentración superficial** de insecticida en la celda $c$ en el paso $t$, en **$\text{L/m}^2$**. Cuando una unidad deposita $\Delta V$ litros en la celda $c$ durante el paso $t$, su aporte es:
+
+$$A_c^t = \frac{\Delta V}{\Delta x^2} \quad [\text{L/m}^2]$$
+
+De este modo, la exposición acumulada $E_c = \sum_t C_c^t \cdot \Delta t$ tiene unidades de $\text{L}\cdot\text{s/m}^2$ y la constante de mortalidad $\kappa$ (calibrada con la dosis de etiqueta) permanece **invariante** aunque el usuario cambie el tamaño de celda $\Delta x$.
+
+### 5.2 Ecuación de actualización y estabilidad
+En cada paso de tiempo $\Delta t$ se aplica difusión explícita 2D seguida de decaimiento exponencial exacto y el aporte del paso:
+
+$$C_c^{t+1} = \left[C_c^t + r \left(\sum_{u \in \mathcal{N}_4(c)} C_u^t - 4 C_c^t\right)\right] \cdot e^{-\lambda \Delta t} + A_c^t$$
+
+donde:
+- $r = \dfrac{D \cdot \Delta t}{\Delta x^2}$ con **condición de estabilidad $r \le 0.25$** (necesaria y suficiente para no negatividad y estabilidad al separar el factor $e^{-\lambda\Delta t}$).
+- *(Nota de compatibilidad)*: si en alguna variante se usara la forma aditiva del PDF ($-\lambda\Delta t C_c^t$), la condición estricta de no negatividad es $4r + \lambda\Delta t \le 1$.
+- **Valores iniciales configurables:** $\Delta x = 25\text{ m}$, $D = 5\text{ m}^2/\text{s}$, $\Delta t = 10\text{ s}$ (da $r = 5 \cdot 10 / 25^2 = 0.08 \le 0.25$), $\lambda = 1/600\text{ s}^{-1}$ (vida media $\ln(2)/\lambda \approx 6.93\text{ min}$). Los mapas y el video de salida (§13) se muestrean cada minuto ($60\text{ s}$, es decir, cada 6 pasos de $\Delta t = 10\text{ s}$).
+- **Decaimiento exacto:** con $A_c^t = 0$ y frontera cerrada, la masa total $\sum_c C_c^t \Delta x^2$ decae exactamente como $\exp(-\lambda t)$, cumpliendo la prueba analítica de §14 sin error de discretización.
+
+### 5.3 Horizonte temporal de simulación ($t_{\max}$)
+La simulación corre desde $t_{\text{ini}} = \min_{k\text{ activa}} h_k$ hasta:
+
+$$t_{\max} = h_{\text{fin}} + t_{\text{cola}}$$
+
+con $t_{\text{cola}} = 30\text{ min} = 1800\text{ s}$ (configurable; equivale a $\approx 4.3$ vidas medias, donde $e^{-\lambda t_{\text{cola}}} < 0.05$). Esto garantiza que el químico aplicado cerca de $h_{\text{fin}}$ desarrolle su difusión y exposición completas sin introducir un sesgo artificial contra horarios tardíos.
+
+---
+
+## 6. Desperdicio con frontera abierta, penalización y aptitud (§9, §10 y §11)
+
+### 6.1 Frontera abierta y desperdicio $D$
+Con frontera abierta, en cada paso $t$ una celda $c$ perteneciente al borde de la rejilla con $m_{\text{ext}}(c) \in \{1, 2\}$ vecinos fuera del dominio pierde hacia el exterior la concentración:
+
+$$F_{\text{borde}}^t = r \cdot e^{-\lambda\Delta t} \sum_{c \in \text{borde}} m_{\text{ext}}(c)\, C_c^t$$
+
+Acumulando la exposición fugada equivalente $E_{\text{fuga}} = \sum_t F_{\text{borde}}^t \cdot \Delta t$ (que actúa como químico depositado fuera del área de interés, con riesgo $R = 0$), el desperdicio se define como:
+
+$$D = \frac{\sum_c E_c (1 - R_c) + E_{\text{fuga}}}{\sum_c E_c + E_{\text{fuga}}} \in [0, 1]$$
+
+- Si $\sum_c E_c + E_{\text{fuga}} = 0$, se define $D = 0$, $\hat{E} = 0$ y $f = 0$ (sin división entre cero).
+- Esta definición mantiene $D \in [0, 1]$ y cumple literalmente §7: todo químico que sale de la rejilla cuenta como desperdicio puro ($R = 0$).
+
+### 6.2 Penalización normalizada $P$
+Para el conjunto factible $F = \{x \in X \mid q_k L_{k,\text{km}} \le V_{\text{tanque}}\;\forall k\text{ activa};\; Q(x) \le Q_{\max};\; K(x) \le B\}$, las violaciones $v_i$ se definen como **excesos relativos adimensionales**:
+
+$$v_{\text{tanque},k} = \max\!\left(0,\; \frac{q_k L_{k,\text{km}} - V_{\text{tanque}}}{V_{\text{tanque}}}\right) \quad \forall k\text{ activa}$$
+
+$$v_Q = \max\!\left(0,\; \frac{Q - Q_{\max}}{Q_{\max}}\right), \qquad v_K = \max\!\left(0,\; \frac{K - B}{B}\right)$$
+
+$$P = \frac{1}{1 + 10 \left(\sum_{k\text{ activa}} v_{\text{tanque},k} + v_Q + v_K\right)} \in (0, 1]$$
+
+Con esto, todas las violaciones son adimensionales y comparables (un exceso del 10 % en tanque, insecticida total o presupuesto produce el mismo incremento $v = 0.1$), y $P = 1 \iff x \in F$.
+
+### 6.3 Función de aptitud
+$$f = \hat{E} \cdot \frac{1}{1 + Q / Q_{\max}} \cdot \frac{1}{1 + D} \cdot \frac{1}{1 + K / B} \cdot P \in [0, 1]$$
+
+---
+
+## 7. Notación del algoritmo genético (§12)
+
+Para evitar la colisión del símbolo $k$ (usado como índice de unidad $k \in \{1, \dots, U\}$ en §§6, 9 y 11), el tamaño del torneo en §12 se denota **$k_{\text{torneo}} = 3$**.
+
+---
+
+## 8. Pruebas unitarias de aptitud y penalización (§14 y §16)
+
+Para alinear §14 (Validación) con §16 (`pytest`: *"Pruebas del simulador, del decodificador y de la aptitud"*) y el nodo `pruebas_aptitud` del KG (A4), el conjunto de pruebas debe verificar:
+
+1. **Rango y factibilidad:** para cualquier solución factible $x \in F$, $P = 1$, $\hat{E} \in [0,1]$, $D \in [0,1]$ y $f \in [0,1]$.
+2. **Caso borde sin exposición:** cuando $\sum_c E_c + E_{\text{fuga}} = 0$, el cálculo retorna $D = 0$, $\hat{E} = 0$ y $f = 0$ sin `ZeroDivisionError` ni `NaN`.
+3. **Monotonicidad e invarianza de escala de $P$:** violar cualquiera de $V_{\text{tanque}}$, $Q_{\max}$ o $B$ produce estrictamente $P < 1$; multiplicar $K$ y $B$ por una constante positiva (cambio de moneda) no altera $v_K$, $P$ ni $f$.
+4. **Frontera abierta en $D$:** el químico que escapa por el borde incrementa $D$ exactamente igual que si se hubiera quedado en una celda interior con $R_c = 0$.
