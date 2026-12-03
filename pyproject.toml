@@ -11,6 +11,9 @@ dependencies = [
     "shapely>=2.0",
     "geopandas>=1.0",
     "osmnx>=2.0",
+    "matplotlib>=3.8",
+    "imageio>=2.34",
+    "imageio-ffmpeg>=0.5",
 ]
 
 [tool.pytest.ini_options]
