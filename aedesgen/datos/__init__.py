@@ -14,6 +14,7 @@ from aedesgen.datos.io_escenarios import (
     aplicar_csv_a_escenario,
     cargar_escenario_desde_archivo,
     cargar_grafo_archivo,
+    cargar_rios_geojson,
     exportar_riesgo_csv,
 )
 from aedesgen.datos.rejilla import RejillaEspacial
@@ -43,6 +44,7 @@ __all__ = [
     "calcular_mapa_riesgo",
     "cargar_escenario_desde_archivo",
     "cargar_grafo_archivo",
+    "cargar_rios_geojson",
     "construir_colonia_prueba_sintetica",
     "construir_colonia_urbana_1km",
     "construir_escenario_desde_capas",

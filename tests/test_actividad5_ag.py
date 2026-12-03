@@ -175,3 +175,41 @@ def test_top3_con_rutas_distintas_y_busqueda_aleatoria_con_mismo_presupuesto():
     # La búsqueda aleatoria recibe exactamente el mismo número de evaluaciones que el AG
     lb = evaluar_linea_base_aleatoria(esc, lim, params_sim, params_apt, resultado_ag=res)
     assert f"({res.evaluaciones} evaluaciones)" in lb.nombre
+
+
+@pytest.mark.kg("analisis_sensibilidad")
+def test_sensibilidad_pesos_en_tuxtla_real_y_en_escenario_sin_rio():
+    from pathlib import Path
+    from aedesgen.datos import cargar_escenario_desde_archivo
+    from aedesgen.interfaz import ConfiguracionInterfaz
+
+    ruta_grafo = Path("Datos/tuxtla_sabinal.graphml")
+    ruta_rio = Path("Datos/tuxtla_sabinal_rio.geojson")
+    ruta_csv = Path("Datos/tuxtla_sabinal_focos.csv")
+
+    cfg = ConfiguracionInterfaz(dx=50.0, dt=20.0, t_cola=120.0, U=2, n=15, h_ini_h=17.0, h_fin_h=17.2)
+    p_sim = cfg.a_parametros_simulador()
+    p_apt = cfg.a_parametros_aptitud()
+    p_ag = ParametrosAG(poblacion=6, k_torneo=3, elitismo=2, max_generaciones=2, paciencia_paro=2, semilla=3)
+
+    # 1) Escenario sin río (todas las capas en cero, respaldo sintético en R): no debe lanzar ValueError
+    esc_sin_rio = cargar_escenario_desde_archivo(ruta_grafo, dx=50.0, ruta_rios=None)
+    sens_sin = ejecutar_analisis_sensibilidad(
+        esc_sin_rio, cfg.a_limites_cromosoma(esc_sin_rio.rejilla), p_sim, p_apt, p_ag,
+        factores_kappa=(1.0,), factores_lambda=(1.0,),
+        variantes_pesos=((0.4, 0.2, 0.3, 0.1),),
+    )
+    assert len(sens_sin) == 3 and sens_sin[2].mejores_f[0] >= 0.0
+
+    # 2) Tuxtla real (solo capa_rio + capa_criaderos): renormaliza sobre capas activas sin aplastar R
+    esc_tux = cargar_escenario_desde_archivo(
+        ruta_grafo, ruta_csv_riesgo=ruta_csv, dx=50.0, ruta_rios=ruta_rio
+    )
+    sens_tux = ejecutar_analisis_sensibilidad(
+        esc_tux, cfg.a_limites_cromosoma(esc_tux.rejilla), p_sim, p_apt, p_ag,
+        factores_kappa=(1.0,), factores_lambda=(1.0,),
+        variantes_pesos=((0.4, 0.2, 0.3, 0.1), (0.2, 0.2, 0.5, 0.1)),
+    )
+    # Con (0.4, 0.2, 0.3, 0.1) sobre capas presentes (rio, criaderos) -> w_ef = (0.80, 0.00, 0.00, 0.20)
+    assert sens_tux[2].etiquetas[0] == "w=(0.80,0.00,0.00,0.20)"
+    assert all(0.0 <= f <= 1.0 for f in sens_tux[2].mejores_f)

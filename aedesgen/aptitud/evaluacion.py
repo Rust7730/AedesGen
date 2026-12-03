@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Iterable
 
 import numpy as np
@@ -24,26 +25,60 @@ from aedesgen.simulador.concentracion import (
 
 @dataclass(frozen=True)
 class ParametrosAptitud:
-    """Parámetros de costo, cotas operativas y penalización (§9–§11, §15)."""
+    """Parámetros de costo, cotas operativas, escalas de referencia y penalización (§9–§11, §15).
 
-    c_unidad: float = 1500.0   # MXN por unidad desplegada
-    c_km: float = 15.0         # MXN por kilómetro recorrido
-    Q_max: float = 25.0        # L máximos de mezcla ULV asignados a la colonia (> 0)
-    B: float = 4500.0          # MXN de presupuesto operativo asignado a la colonia (> 0)
-    V_tanque: float = 15.0     # L de capacidad del tanque sin recarga por unidad ULV (> 0)
+    Separación de papeles:
+    - ``Q_max``, ``B`` y ``V_tanque`` actúan únicamente como **límites de factibilidad** en ``P``.
+    - ``Q_ref`` y ``K_ref`` actúan como **escalas de referencia fijas** para normalizar ``Q`` y
+      ``K`` dentro de la función de aptitud ``f``. Así se pueden ajustar los límites operativos
+      sin distorsionar la ponderación entre ``Ê``, ``Q``, ``W`` y ``K``.
+    """
+
+    c_unidad: float = 1500.0    # MXN por unidad desplegada
+    c_km: float = 15.0          # MXN por kilómetro recorrido
+    Q_max: float = 25.0         # L máximos de mezcla ULV asignados a la colonia (> 0)
+    B: float = 4500.0           # MXN de presupuesto operativo asignado a la colonia (> 0)
+    V_tanque: float = 15.0      # L de capacidad del tanque sin recarga por unidad ULV (> 0)
+    Q_ref: float = 100.0        # L de referencia fija para normalizar Q en f (> 0)
+    K_ref: float | None = None  # MXN de referencia fija para normalizar K en f (None ⇒ 10·c_unidad)
     factor_penalizacion: float = 10.0
 
     def __post_init__(self) -> None:
-        if self.Q_max <= 0.0:
-            raise ValueError("Q_max debe ser estrictamente positivo.")
-        if self.B <= 0.0:
-            raise ValueError("B (presupuesto) debe ser estrictamente positivo.")
-        if self.V_tanque <= 0.0:
-            raise ValueError("V_tanque debe ser estrictamente positivo.")
-        if self.c_unidad < 0.0 or self.c_km < 0.0:
-            raise ValueError("Los costos c_unidad y c_km no pueden ser negativos.")
-        if self.factor_penalizacion < 0.0:
-            raise ValueError("factor_penalizacion no puede ser negativo.")
+        if not math.isfinite(self.Q_max) or self.Q_max <= 0.0:
+            raise ValueError("Q_max debe ser finito y estrictamente positivo.")
+        if not math.isfinite(self.B) or self.B <= 0.0:
+            raise ValueError("B (presupuesto) debe ser finito y estrictamente positivo.")
+        if not math.isfinite(self.V_tanque) or self.V_tanque <= 0.0:
+            raise ValueError("V_tanque debe ser finito y estrictamente positivo.")
+        if not math.isfinite(self.Q_ref) or self.Q_ref <= 0.0:
+            raise ValueError("Q_ref debe ser finito y estrictamente positivo.")
+        if self.K_ref is not None and (not math.isfinite(self.K_ref) or self.K_ref <= 0.0):
+            raise ValueError("K_ref debe ser finito y estrictamente positivo.")
+        if (
+            not math.isfinite(self.c_unidad)
+            or not math.isfinite(self.c_km)
+            or self.c_unidad < 0.0
+            or self.c_km < 0.0
+        ):
+            raise ValueError("Los costos c_unidad y c_km deben ser finitos y no negativos.")
+        if not math.isfinite(self.factor_penalizacion) or self.factor_penalizacion < 0.0:
+            raise ValueError("factor_penalizacion debe ser finito y no negativo.")
+
+    @property
+    def k_ref_efectivo(self) -> float:
+        """Escala fija de normalización de K en f, siempre desacoplada del límite B.
+
+        Cuando ``K_ref`` es ``None`` usa ``10 · c_unidad`` (15 000 MXN para ``c_unidad = 1 500``),
+        o ``1000 · c_km`` si ``c_unidad == 0`` y ``c_km > 0``, o ``1.0`` si ambos costos son cero.
+        Así mantiene el desacoplamiento respecto a ``B`` y la invarianza ante cambio de moneda (§14).
+        """
+        if self.K_ref is not None:
+            return float(self.K_ref)
+        if self.c_unidad > 0.0:
+            return 10.0 * float(self.c_unidad)
+        if self.c_km > 0.0:
+            return 1000.0 * float(self.c_km)
+        return 1.0
 
 
 @dataclass(frozen=True)
@@ -118,17 +153,23 @@ def calcular_penalizacion(
 ) -> tuple[float, float, float, float]:
     """Calcula la penalización normalizada adimensional P ∈ (0, 1] (§10 y §11).
 
-    Violaciones relativas:
+    Violaciones relativas (con tolerancia numérica ``1e-12`` para evitar falsas violaciones por
+    error de redondeo IEEE-754 al sumar litros de tramos cuando se vacía exactamente el tanque):
     - v_tanque,k = max(0, (q_k·L_{k,km} - V_tanque) / V_tanque)
     - v_Q = max(0, (Q - Q_max) / Q_max)
     - v_K = max(0, (K - B) / B)
     - P = 1 / [1 + 10·(Σ v_tanque,k + v_Q + v_K)]
     """
+    _TOL = 1e-12
     v_tanque = sum(
-        max(0.0, (float(vol) - params.V_tanque) / params.V_tanque) for vol in litros_por_unidad
+        exceso
+        for vol in litros_por_unidad
+        if (exceso := (float(vol) - params.V_tanque) / params.V_tanque) > _TOL
     )
-    v_Q = max(0.0, (float(Q) - params.Q_max) / params.Q_max)
-    v_K = max(0.0, (float(K) - params.B) / params.B)
+    exceso_Q = (float(Q) - params.Q_max) / params.Q_max
+    v_Q = exceso_Q if exceso_Q > _TOL else 0.0
+    exceso_K = (float(K) - params.B) / params.B
+    v_K = exceso_K if exceso_K > _TOL else 0.0
     suma_v = v_tanque + v_Q + v_K
     P = 1.0 / (1.0 + params.factor_penalizacion * suma_v)
     return P, v_tanque, v_Q, v_K
@@ -162,9 +203,9 @@ def evaluar_objetivos(
         W = calcular_desperdicio(sim.E, R, sim.E_fuga)
         f = (
             E_hat
-            * (1.0 / (1.0 + Q / params.Q_max))
+            * (1.0 / (1.0 + Q / params.Q_ref))
             * (1.0 / (1.0 + W))
-            * (1.0 / (1.0 + K / params.B))
+            * (1.0 / (1.0 + K / params.k_ref_efectivo))
             * P
         )
         f = float(np.clip(f, 0.0, 1.0))

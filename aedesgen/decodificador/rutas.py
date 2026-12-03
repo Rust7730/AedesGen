@@ -396,10 +396,16 @@ def decodificar_cromosoma(
             t_actual += dt_tramo
 
         rutas.append(
-            RutaUnidad(unidad_idx=k, activa=True, nodo_inicio=nodo_inicio,
-                       h_inicio=hk, t_fin=t_actual, q_l_km=qk, tramos=[])
+            RutaUnidad(
+                unidad_idx=k,
+                activa=True,
+                nodo_inicio=nodo_inicio,
+                h_inicio=hk,
+                t_fin=t_actual,
+                q_l_km=qk,
+                tramos=tramos,
+            )
         )
-        rutas[-1].tramos = tramos
 
     return EstrategiaDecodificada(rutas=rutas)
 

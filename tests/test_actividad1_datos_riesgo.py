@@ -196,3 +196,50 @@ def test_colonia_prueba_sintetica_completa_y_regla_celdas_rio():
     assert (esc_1km.rejilla.xmax - esc_1km.rejilla.xmin) >= 1200.0
     assert (esc_1km.rejilla.ymax - esc_1km.rejilla.ymin) >= 1200.0
     assert esc_1km.mapa_riesgo.mascara_rio.any()
+
+
+def test_tuxtla_real_carga_rio_sabinal_y_archivo_sin_rio_no_finge_capa_rio(tmp_path):
+    from pathlib import Path
+    from aedesgen.datos import cargar_escenario_desde_archivo
+
+    ruta_grafo = Path("Datos/tuxtla_sabinal.graphml")
+    ruta_rio = Path("Datos/tuxtla_sabinal_rio.geojson")
+    ruta_csv = Path("Datos/tuxtla_sabinal_focos.csv")
+    assert ruta_grafo.exists() and ruta_rio.exists() and ruta_csv.exists()
+
+    esc_tuxtla = cargar_escenario_desde_archivo(
+        ruta_grafo,
+        ruta_csv_riesgo=ruta_csv,
+        dx=50.0,
+        ruta_rios=ruta_rio,
+    )
+    mr = esc_tuxtla.mapa_riesgo
+    assert mr.mascara_rio.any()
+    assert float(mr.capa_rio[mr.mascara_rio].mean()) > 0.8
+    assert float(mr.R[mr.mascara_rio].mean()) > float(mr.R[~mr.mascara_rio].mean())
+    assert mr.tiene_criaderos is True
+    assert sum(mr.pesos_efectivos) == pytest.approx(1.0)
+    assert mr.pesos_efectivos[0] > 0.0 and mr.pesos_efectivos[3] > 0.0
+    # R debe reconstruirse exactamente desde capa_rio y capa_criaderos con pesos_efectivos
+    R_reconstruida = np.clip(
+        mr.pesos_efectivos[0] * mr.capa_rio + mr.pesos_efectivos[3] * mr.capa_criaderos,
+        0.0,
+        1.0,
+    )
+    assert np.allclose(mr.R, R_reconstruida, atol=1e-12)
+
+    # Sin archivo de ríos, el degradado sintético inicial NO debe guardarse en capa_rio
+    esc_sin_rio = cargar_escenario_desde_archivo(ruta_grafo, dx=50.0, ruta_rios=None)
+    assert not esc_sin_rio.mapa_riesgo.mascara_rio.any()
+    assert float(esc_sin_rio.mapa_riesgo.capa_rio.max()) == 0.0
+    assert esc_sin_rio.mapa_riesgo.pesos_efectivos == (0.0, 0.0, 0.0, 0.0)
+    assert float(esc_sin_rio.mapa_riesgo.R.sum()) > 0.0
+
+    # CSV de focos solo con encabezado sobre río real conserva el río sin inventar criaderos
+    csv_vacio = tmp_path / "focos_vacios.csv"
+    csv_vacio.write_text("lon,lat,peso\n", encoding="utf-8")
+    esc_solo_rio = cargar_escenario_desde_archivo(
+        ruta_grafo, ruta_csv_riesgo=csv_vacio, dx=50.0, ruta_rios=ruta_rio
+    )
+    assert esc_solo_rio.mapa_riesgo.tiene_criaderos is False
+    assert esc_solo_rio.mapa_riesgo.pesos_efectivos == (1.0, 0.0, 0.0, 0.0)

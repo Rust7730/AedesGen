@@ -114,10 +114,12 @@ $$v_Q = \max\!\left(0,\; \frac{Q - Q_{\max}}{Q_{\max}}\right), \qquad v_K = \max
 
 $$P = \frac{1}{1 + 10 \left(\sum_{k\text{ activa}} v_{\text{tanque},k} + v_Q + v_K\right)} \in (0, 1]$$
 
-Con esto, todas las violaciones son adimensionales y comparables (un exceso del 10 % en tanque, insecticida total o presupuesto produce el mismo incremento $v = 0.1$), y $P = 1 \iff x \in F$.
+Con esto, todas las violaciones son adimensionales y comparables (un exceso del 10 % en tanque, insecticida total o presupuesto produce el mismo incremento $v = 0.1$), y $P = 1 \iff x \in F$ (en implementación con tolerancia numérica relativa `1e-12` para absorber error de suma en punto flotante cuando un tanque se agota exactamente en $V_{\text{tanque}}$).
 
 ### 6.3 Función de aptitud
-$$f = \hat{E} \cdot \frac{1}{1 + Q / Q_{\max}} \cdot \frac{1}{1 + D} \cdot \frac{1}{1 + K / B} \cdot P \in [0, 1]$$
+$$f = \hat{E} \cdot \frac{1}{1 + Q / Q_{\text{ref}}} \cdot \frac{1}{1 + W} \cdot \frac{1}{1 + K / K_{\text{ref}}} \cdot P \in [0, 1]$$
+
+donde $Q_{\text{ref}} = 100\text{ L}$ y $K_{\text{ref}} = 10\cdot c_{\text{unidad}}$ ($15\,000\text{ MXN}$ por defecto) son **escalas fijas de referencia** desacopladas de las cotas de factibilidad $Q_{\max}$ y $B$ (las cuales actúan exclusivamente en la penalización $P$). Esto permite ajustar límites operativos sin distorsionar las pendientes de compromiso entre objetivos y conserva la invarianza ante cambio de moneda.
 
 ---
 
@@ -133,7 +135,7 @@ Para alinear §14 (Validación) con §16 (`pytest`: *"Pruebas del simulador, del
 
 1. **Rango y factibilidad:** para cualquier solución factible $x \in F$, $P = 1$, $\hat{E} \in [0,1]$, $D \in [0,1]$ y $f \in [0,1]$.
 2. **Caso borde sin exposición:** cuando $\sum_c E_c + E_{\text{fuga}} = 0$, el cálculo retorna $D = 0$, $\hat{E} = 0$ y $f = 0$ sin `ZeroDivisionError` ni `NaN`.
-3. **Monotonicidad e invarianza de escala de $P$:** violar cualquiera de $V_{\text{tanque}}$, $Q_{\max}$ o $B$ produce estrictamente $P < 1$; multiplicar $K$ y $B$ por una constante positiva (cambio de moneda) no altera $v_K$, $P$ ni $f$.
+3. **Monotonicidad e invarianza de escala de $P$:** violar cualquiera de $V_{\text{tanque}}$, $Q_{\max}$ o $B$ produce estrictamente $P < 1$; multiplicar $c_{\text{unidad}}$, $c_{\text{km}}$ y $B$ (y $K_{\text{ref}}$ si se fijó explícitamente) por una constante positiva (cambio de moneda) no altera $v_K$, $P$ ni $f$.
 4. **Frontera abierta en $D$:** el químico que escapa por el borde incrementa $D$ exactamente igual que si se hubiera quedado en una celda interior con $R_c = 0$.
 
 ---
@@ -155,6 +157,9 @@ Para alinear §14 (Validación) con §16 (`pytest`: *"Pruebas del simulador, del
 ### Supuestos adicionales declarados para defensa
 - **Concentración equivalente depositada:** $C_c^t$ modela una *concentración equivalente depositada* mediante difusión superficial 2D ($\text{L/m}^2$), no la dinámica aerodinámica tridimensional (CFD) de gotas suspendidas en el aire.
 - **Interpretación de desperdicio $W \approx 0.70$–$0.75$:** incluso en la estrategia óptima, la franja efectiva ULV de $50\text{ m}$ alrededor de las vialidades y la difusión lateral depositan químico sobre calles de acceso y celdas adyacentes de riesgo intermedio ($1 - R_c > 0$), lo cual explica un piso estructural de $W$ cercano a $0.70$; el mérito del AG consiste en reducir $W$ frente al barrido y la búsqueda aleatoria mientras maximiza $\hat{E}$.
+- **Mortalidad de etiqueta y actividad crepuscular:** $\kappa$ se calibra para reproducir el $90\%$ de mortalidad de etiqueta bajo actividad constante plena ($\alpha \equiv 1.0$, bioensayo en jaula NOM-032-SSA2-2014 / cota superior del pico crepuscular a las 18:15 h). Cuando `usar_actividad_crepuscular=True`, la exposición efectiva es $E_{\text{ef},c} = \sum_t \alpha(t) C_c^t \Delta t$, por lo que aplicar fuera del pico crepuscular reduce la mortalidad efectiva por debajo del $90\%$ nominal.
+- **Hidrografía real en Tuxtla Gutiérrez y respaldo sintético:** el escenario real de Tuxtla carga el cauce oficial del **Río Sabinal** desde OpenStreetMap (`Datos/tuxtla_sabinal_rio.geojson`) para `capa_rio` y `mascara_rio`, combinado con los focos de `Datos/tuxtla_sabinal_focos.csv`. Si se carga un archivo vial genérico sin capa de ríos, se usa un degradado radial hacia el centro únicamente como riesgo inicial de respaldo (supuesto sintético), manteniendo `capa_rio = 0` y `mascara_rio = False`.
+- **Desacoplamiento de referencias y cotas en la aptitud:** $Q_{\max}$ y $B$ actúan únicamente como cotas duras en $P$, mientras que $Q_{\text{ref}}$ y $K_{\text{ref}}$ fijan la escala de normalización en $f$, evitando que apretar los límites degrade artificialmente el incentivo a desplegar múltiples brigadas.
 
 
 ## 10. Codificación de rutas por preferencias (revisión lógica del 2026-12-02)

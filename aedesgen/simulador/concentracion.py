@@ -18,9 +18,14 @@ def calibrar_kappa(
     """Calibra κ [m²/(L·s)] para que una dosis de etiqueta produzca la mortalidad reportada (§8).
 
     Considera una celda homogénea que recibe un pulso superficial ``dosis_etiqueta_l_m2`` (L/m²)
-    y decae como ``exp(-λ·t)`` en pasos ``dt``. La exposición acumulada discreta resultante es:
+    bajo actividad completa del vector (``α(t) = 1.0``, pico crepuscular) y decae como
+    ``exp(-λ·t)`` en pasos ``dt``. La exposición acumulada discreta resultante es:
     ``E_ref = dosis_etiqueta_l_m2 · dt / (1 - exp(-λ·dt))``, de donde
     ``κ = -ln(1 - mortalidad_objetivo) / E_ref``.
+
+    SUPUESTO declarado: cuando ``usar_actividad_crepuscular=True``, la mortalidad nominal de
+    etiqueta (90 %) corresponde a condiciones óptimas de vuelo en el pico crepuscular (``α = 1``);
+    fuera del pico ``α(t) < 1`` reduce la exposición efectiva y por tanto la mortalidad lograda.
     """
     if dosis_etiqueta_l_m2 <= 0.0:
         raise ValueError("dosis_etiqueta_l_m2 debe ser positiva.")
@@ -130,9 +135,13 @@ def factor_actividad_crepuscular(
 ) -> float:
     """Factor de actividad crepuscular de Aedes aegypti α(t) ∈ [alpha_min, 1.0] (NOM-032-SSA2-2014).
 
-    Modela el pico de actividad de vuelo al atardecer (~18:15 h) recomendado para nebulización
-    espacial ULV, de modo que la hora de salida h_k sea una decisión operativa real y no solo
-    duración del recorrido.
+    Modela el pico de actividad de vuelo al atardecer (~18:15 h, donde ``α = 1.0``) recomendado para
+    nebulización espacial ULV, de modo que la hora de salida ``h_k`` sea una decisión operativa real
+    y no solo duración del recorrido.
+
+    SUPUESTO declarado: ``κ`` se calibra para 90 % de mortalidad en bioensayo / actividad plena
+    (``α = 1.0``); al ponderar ``E_ef = Σ α(t)·C^t·Δt``, aplicar fuera del pico produce una
+    mortalidad efectiva menor a la nominal de etiqueta.
     """
     z = (float(t_s) - float(t_pico_s)) / float(sigma_s)
     return float(alpha_min + (1.0 - alpha_min) * math.exp(-0.5 * z * z))

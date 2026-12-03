@@ -52,6 +52,9 @@ class ConfiguracionInterfaz:
     c_km: float = 15.0
     Q_max: float = 25.0
     B: float = 4500.0
+    # Escalas fijas de referencia en f, desacopladas de las cotas Q_max y B
+    Q_ref: float = 100.0
+    K_ref: float | None = None
 
     # Algoritmo genético (§12)
     poblacion: int = 80
@@ -114,6 +117,8 @@ class ConfiguracionInterfaz:
             Q_max=self.Q_max,
             B=self.B,
             V_tanque=self.V_tanque,
+            Q_ref=self.Q_ref,
+            K_ref=self.K_ref,
         )
 
     def a_parametros_ag(self) -> ParametrosAG:

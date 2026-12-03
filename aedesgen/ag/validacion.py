@@ -10,7 +10,6 @@ import numpy as np
 from aedesgen.ag.algoritmo import ParametrosAG, ResultadoAG, ejecutar_ag
 from aedesgen.aptitud.evaluacion import EvaluacionObjetivos, ParametrosAptitud
 from aedesgen.datos.colonia import EscenarioCiudad
-from aedesgen.datos.riesgo import normalizar_pesos
 from aedesgen.decodificador.rutas import LimitesCromosoma
 from aedesgen.simulador.concentracion import ParametrosSimulador
 
@@ -108,17 +107,36 @@ def ejecutar_analisis_sensibilidad(
         (0.2, 0.2, 0.5, 0.1),  # énfasis en población
     ]
     mr = escenario.mapa_riesgo
+    capas = (mr.capa_rio, mr.capa_agua, mr.capa_poblacion, mr.capa_criaderos)
+    presentes = (
+        bool(np.any(mr.capa_rio > 0.0)),
+        bool(np.any(mr.capa_agua > 0.0)),
+        bool(np.any(mr.capa_poblacion > 0.0)),
+        bool(mr.tiene_criaderos and np.any(mr.capa_criaderos > 0.0)),
+    )
     et_w, f_w, ev_w = [], [], []
     for w in pesos_lista:
-        w_ef = normalizar_pesos(w, tiene_criaderos=mr.tiene_criaderos)
-        R_nuevo = np.clip(
-            w_ef[0] * mr.capa_rio
-            + w_ef[1] * mr.capa_agua
-            + w_ef[2] * mr.capa_poblacion
-            + w_ef[3] * mr.capa_criaderos,
-            0.0,
-            1.0,
-        )
+        if any(float(x) < 0.0 for x in w):
+            raise ValueError("Todos los pesos deben ser no negativos.")
+        if not any(presentes):
+            # Escenario sin capas desagregadas (p. ej. respaldo sintético): conservar R actual
+            w_ef = mr.pesos_efectivos
+            R_nuevo = mr.R.copy()
+        else:
+            w_activos = [float(wi) if pres else 0.0 for wi, pres in zip(w, presentes)]
+            suma_activos = sum(w_activos)
+            if suma_activos <= 0.0:
+                n_pres = sum(presentes)
+                w_ef = tuple((1.0 / n_pres) if pres else 0.0 for pres in presentes)
+            else:
+                w_ef = tuple(x / suma_activos for x in w_activos)
+            R_nuevo = np.clip(
+                sum(wi * capa for wi, capa in zip(w_ef, capas)),
+                0.0,
+                1.0,
+            )
+            if float(np.sum(R_nuevo)) <= 0.0:
+                R_nuevo = mr.R.copy()
         mr_nuevo = replace(mr, R=R_nuevo, pesos_efectivos=w_ef)
         esc_nuevo = replace(escenario, mapa_riesgo=mr_nuevo)
         res = ejecutar_ag(esc_nuevo, limites, params_sim, params_apt, base_ag)

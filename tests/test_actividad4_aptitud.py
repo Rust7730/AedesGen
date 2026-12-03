@@ -180,3 +180,54 @@ def test_evaluacion_end_to_end_cromosoma_rango_cero_uno():
     assert ev.f > 0.0
     assert ev.factible is (ev.P == 1.0)
     assert sim.n_pasos > 0
+
+
+@pytest.mark.kg("normalizacion_qmax_b", "aptitud_f", "pruebas_aptitud")
+def test_aptitud_desacopla_referencias_de_cotas_y_mantiene_invarianza_monetaria():
+    """Cambiar B o Q_max no altera f para soluciones factibles; escalar moneda mantiene f y P."""
+    R = np.array([[0.9, 0.2], [0.1, 0.8]])
+    E = np.array([[0.05, 0.01], [0.0, 0.04]])
+    s = np.exp(-50.0 * E)
+    sim = ResultadoSimulacion(
+        C_final=np.zeros_like(R), E=E, E_fuga=0.0, s=s, n_pasos=10, t_ini=0.0, t_max=100.0
+    )
+    est = _estrategia_dummy([10.0, 10.0], [3.0, 3.0])
+
+    # Mismo plan factible bajo cotas ajustadas vs holgadas debe dar exactamente la misma f
+    p_apretado = ParametrosAptitud(c_unidad=1500.0, c_km=15.0, Q_max=25.0, B=4500.0, V_tanque=15.0)
+    p_holgado = ParametrosAptitud(c_unidad=1500.0, c_km=15.0, Q_max=60.0, B=9000.0, V_tanque=15.0)
+    ev1 = evaluar_objetivos(est, sim, R, p_apretado)
+    ev2 = evaluar_objetivos(est, sim, R, p_holgado)
+    assert ev1.factible and ev2.factible
+    assert ev1.f == pytest.approx(ev2.f, rel=1e-12)
+
+    # Si excede la cota estricta, solo P penaliza
+    p_muy_estricto = ParametrosAptitud(c_unidad=1500.0, c_km=15.0, Q_max=15.0, B=4500.0, V_tanque=15.0)
+    ev3 = evaluar_objetivos(est, sim, R, p_muy_estricto)
+    assert not ev3.factible and ev3.P < 1.0
+    assert ev3.f == pytest.approx(ev1.f * ev3.P, rel=1e-12)
+
+    # Invarianza a escala monetaria (c_unidad, c_km y B multiplicados por 20) en P y f
+    escala = 20.0
+    p_moneda = ParametrosAptitud(
+        c_unidad=1500.0 * escala, c_km=15.0 * escala, Q_max=25.0, B=4500.0 * escala, V_tanque=15.0
+    )
+    ev_mon = evaluar_objetivos(est, sim, R, p_moneda)
+    assert ev_mon.P == pytest.approx(ev1.P, rel=1e-12)
+    assert ev_mon.f == pytest.approx(ev1.f, rel=1e-12)
+
+    # Ruido numérico de punto flotante (15.0 + 1e-15) no debe marcar infactible el tanque
+    P_tol, vt_tol, _, _ = calcular_penalizacion([15.0 + 1e-15], Q=15.0, K=2000.0, params=p_apretado)
+    assert vt_tol == 0.0 and P_tol == 1.0
+
+    # c_unidad = 0 con K_ref = None sigue desacoplado de B y rechaza NaN/inf
+    p_km1 = ParametrosAptitud(c_unidad=0.0, c_km=15.0, Q_max=25.0, B=4500.0)
+    p_km2 = ParametrosAptitud(c_unidad=0.0, c_km=15.0, Q_max=25.0, B=9000.0)
+    assert p_km1.k_ref_efectivo == pytest.approx(p_km2.k_ref_efectivo)
+    assert evaluar_objetivos(est, sim, R, p_km1).f == pytest.approx(
+        evaluar_objetivos(est, sim, R, p_km2).f, rel=1e-12
+    )
+    with pytest.raises(ValueError):
+        ParametrosAptitud(Q_ref=float("nan"))
+    with pytest.raises(ValueError):
+        ParametrosAptitud(K_ref=float("inf"))

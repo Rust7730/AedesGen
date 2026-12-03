@@ -52,6 +52,7 @@ from aedesgen.salidas import (
 from aedesgen.validacion_externa import construir_segunda_ciudad_sintetica
 
 RUTA_TUXTLA_GRAPHML = Path("Datos/tuxtla_sabinal.graphml")
+RUTA_TUXTLA_RIO = Path("Datos/tuxtla_sabinal_rio.geojson")
 RUTA_TUXTLA_CSV = Path("Datos/tuxtla_sabinal_focos.csv")
 
 
@@ -266,6 +267,7 @@ class VentanaAedesGen(QMainWindow):
                 esc = construir_colonia_urbana_1km(dx=cfg.dx, params_riesgo=p_riesgo)
             elif idx == 1:
                 if RUTA_TUXTLA_GRAPHML.exists():
+                    rio_opt = RUTA_TUXTLA_RIO if RUTA_TUXTLA_RIO.exists() else None
                     csv_opt = RUTA_TUXTLA_CSV if RUTA_TUXTLA_CSV.exists() else None
                     esc = cargar_escenario_desde_archivo(
                         RUTA_TUXTLA_GRAPHML,
@@ -273,6 +275,7 @@ class VentanaAedesGen(QMainWindow):
                         dx=cfg.dx,
                         params_riesgo=p_riesgo,
                         nombre="Tuxtla Gutiérrez · Río Sabinal (calles reales OSM)",
+                        ruta_rios=rio_opt,
                     )
                 else:
                     esc = construir_colonia_urbana_1km(dx=cfg.dx, params_riesgo=p_riesgo)
@@ -295,7 +298,9 @@ class VentanaAedesGen(QMainWindow):
         for r in range(ny):
             for c in range(nx):
                 val = float(R[r, c])
-                item = QTableWidgetItem(f"{val:.2f}")
+                texto = f"{val:.2f}"
+                item = QTableWidgetItem(texto)
+                item.setData(Qt.ItemDataRole.UserRole, texto)
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 # Sombreado suave de amarillo a rojo según riesgo
                 rojo = 255
@@ -309,13 +314,14 @@ class VentanaAedesGen(QMainWindow):
         """Marca las celdas seleccionadas en el grid como criadero de riesgo máximo (1.00)."""
         items = self.tabla_rejilla.selectedItems()
         for item in items:
+            item.setData(Qt.ItemDataRole.UserRole, None)
             item.setText("1.00")
             item.setBackground(QColor(255, 100, 40))
         if items:
             self.aplicar_ediciones_rejilla()
 
     def aplicar_ediciones_rejilla(self) -> EscenarioCiudad:
-        """Lee los valores editados de QTableWidget y actualiza el escenario activo."""
+        """Lee solo las celdas modificadas en QTableWidget y preserva la precisión del resto."""
         esc = self.escenario_actual or self.cargar_escenario_actual()
         ny, nx = esc.rejilla.shape
         nueva_R = esc.mapa_riesgo.R.copy()
@@ -325,14 +331,20 @@ class VentanaAedesGen(QMainWindow):
                 item = self.tabla_rejilla.item(r, c)
                 if item is None:
                     continue
+                texto_actual = item.text().strip()
+                texto_orig = item.data(Qt.ItemDataRole.UserRole)
+                if isinstance(texto_orig, str) and texto_actual == texto_orig:
+                    continue
                 try:
-                    v = float(item.text().replace(",", "."))
+                    v = float(texto_actual.replace(",", "."))
                 except ValueError:
                     continue
                 v_clip = min(max(v, 0.0), 1.0)
                 nueva_R[r, c] = v_clip
                 if v_clip >= 0.99:
                     nueva_cria[r, c] = 1.0
+                elif nueva_cria[r, c] >= 0.99:
+                    nueva_cria[r, c] = 0.0
         self.escenario_actual = actualizar_riesgo_escenario(esc, nueva_R, nueva_cria)
         self.escenario_personalizado = True
         self._poblar_tabla_rejilla(self.escenario_actual)
@@ -358,7 +370,9 @@ class VentanaAedesGen(QMainWindow):
         """Aplica un CSV de riesgo o focos/criaderos sobre el escenario activo."""
         esc = self.escenario_actual or self.cargar_escenario_actual()
         cfg = self.leer_configuracion()
-        self.escenario_actual = aplicar_csv_a_escenario(esc, Path(ruta_csv), ell_focos=cfg.ell)
+        self.escenario_actual = aplicar_csv_a_escenario(
+            esc, Path(ruta_csv), ell_focos=cfg.ell, params_riesgo=cfg.a_parametros_riesgo()
+        )
         self.escenario_personalizado = True
         self._poblar_tabla_rejilla(self.escenario_actual)
         self.lbl_estado.setText(f"CSV aplicado al mapa de riesgo: {Path(ruta_csv).name}.")

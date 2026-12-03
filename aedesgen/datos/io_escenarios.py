@@ -11,6 +11,7 @@ import geopandas as gpd
 import networkx as nx
 import numpy as np
 from shapely.geometry import LineString, MultiLineString, Point
+from shapely.geometry.base import BaseGeometry
 
 from aedesgen.datos.colonia import EscenarioCiudad, construir_escenario_desde_capas
 from aedesgen.datos.grafo import preparar_grafo, rasterizar_aristas
@@ -18,7 +19,7 @@ from aedesgen.datos.rejilla import RejillaEspacial
 from aedesgen.datos.riesgo import (
     MapaRiesgo,
     ParametrosRiesgo,
-    calcular_capa_criaderos,
+    calcular_capa_rio,
 )
 
 
@@ -132,10 +133,40 @@ def actualizar_riesgo_escenario(
     return replace(escenario, mapa_riesgo=mr_nuevo)
 
 
+def cargar_rios_geojson(
+    ruta: Path,
+    crs_destino: str | None = None,
+) -> list[BaseGeometry]:
+    """Carga geometrías de cauces/ríos desde un archivo GeoJSON y reproyecta al CRS del grafo."""
+    path = Path(ruta)
+    if not path.exists():
+        raise FileNotFoundError(f"No se encontró el archivo de ríos: {path}")
+    gdf = gpd.read_file(path)
+    if len(gdf) == 0:
+        return []
+    xmin, ymin, xmax, ymax = gdf.total_bounds
+    parece_geografico = (
+        abs(xmin) <= 180.0 and abs(xmax) <= 180.0 and abs(ymin) <= 90.0 and abs(ymax) <= 90.0
+    )
+    if crs_destino is not None:
+        if gdf.crs is None:
+            if parece_geografico:
+                gdf = gdf.set_crs("EPSG:4326").to_crs(crs_destino)
+            else:
+                gdf = gdf.set_crs(crs_destino)
+        elif _es_crs_geografico(gdf.crs) and not parece_geografico:
+            # GeoJSON con coordenadas ya proyectadas sin etiqueta CRS (RFC 7946 asume EPSG:4326)
+            gdf = gdf.set_crs(crs_destino, allow_override=True)
+        elif str(gdf.crs) != str(crs_destino):
+            gdf = gdf.to_crs(crs_destino)
+    return [g for g in gdf.geometry if g is not None and not g.is_empty]
+
+
 def aplicar_csv_a_escenario(
     escenario: EscenarioCiudad,
     ruta_csv: Path,
     ell_focos: float = 150.0,
+    params_riesgo: ParametrosRiesgo | None = None,
 ) -> EscenarioCiudad:
     """Aplica un CSV de celdas o de focos/criaderos sobre el escenario actual.
 
@@ -200,8 +231,39 @@ def aplicar_csv_a_escenario(
             dist = np.hypot(X - pt.x, Y - pt.y)
             capa_focos = np.maximum(capa_focos, np.clip(w_pt, 0.0, 1.0) * np.exp(-dist / ell_focos))
 
-        nueva_cria = calcular_capa_criaderos(rej, pts, ell_criaderos=ell_focos)
-        nueva_R = np.clip(np.maximum(mr.R * 0.4, capa_focos), 0.0, 1.0)
+        # Almacenar la capa ponderada en capa_criaderos para que R sea reconstruible exactamente desde capas
+        nueva_cria = capa_focos.copy()
+        tiene_focos = bool(np.any(nueva_cria > 0.0))
+        solo_rio_real = (
+            bool(np.any(mr.capa_rio > 0.0))
+            and not bool(np.any(mr.capa_agua > 0.0))
+            and not bool(np.any(mr.capa_poblacion > 0.0))
+        )
+        if solo_rio_real:
+            p_r = params_riesgo or ParametrosRiesgo()
+            if any(float(x) < 0.0 for x in p_r.pesos):
+                raise ValueError("Todos los pesos deben ser no negativos.")
+            if not tiene_focos:
+                w_r_ef, w_c_ef = 1.0, 0.0
+            else:
+                w_r, w_c = float(p_r.pesos[0]), float(p_r.pesos[3])
+                suma_w = w_r + w_c
+                if suma_w <= 0.0:
+                    w_r, w_c, suma_w = 0.8, 0.2, 1.0
+                w_r_ef, w_c_ef = w_r / suma_w, w_c / suma_w
+            nueva_R = np.clip(w_r_ef * mr.capa_rio + w_c_ef * nueva_cria, 0.0, 1.0)
+            if float(np.sum(nueva_R)) <= 0.0:
+                raise ValueError("El mapa de riesgo resultante es idénticamente cero (Σ_c R_c = 0).")
+            mr_nuevo = replace(
+                mr,
+                R=nueva_R,
+                capa_criaderos=nueva_cria,
+                pesos_efectivos=(w_r_ef, 0.0, 0.0, w_c_ef),
+                tiene_criaderos=tiene_focos,
+            )
+            return replace(escenario, mapa_riesgo=mr_nuevo)
+
+        nueva_R = np.clip(np.maximum(mr.R * 0.4, nueva_cria), 0.0, 1.0)
         return actualizar_riesgo_escenario(escenario, nueva_R, nueva_cria)
 
     # Caso 3: matriz numérica pura
@@ -233,8 +295,16 @@ def cargar_escenario_desde_archivo(
     dx: float = 25.0,
     params_riesgo: ParametrosRiesgo | None = None,
     nombre: str | None = None,
+    ruta_rios: Path | None = None,
 ) -> EscenarioCiudad:
-    """Construye un escenario real completo desde un archivo GraphML/GeoJSON y un CSV opcional."""
+    """Construye un escenario real desde un archivo GraphML/GeoJSON, un GeoJSON de ríos opcional y un CSV opcional.
+
+    Si se proporciona ``ruta_rios`` con geometrías válidas, la capa ``capa_rio`` y ``mascara_rio``
+    se calculan a partir del cauce real (p. ej. Río Sabinal desde OSM). Si no se dispone de una
+    capa de ríos, se usa un degradado radial sintético únicamente como riesgo inicial de respaldo
+    (SUPUESTO declarado) y ``capa_rio``/``mascara_rio`` permanecen en cero para no atribuir un
+    gradiente sintético a un río inexistente.
+    """
     G, crs = cargar_grafo_archivo(ruta_calles)
     xs = [float(d["x"]) for _, d in G.nodes(data=True)]
     ys = [float(d["y"]) for _, d in G.nodes(data=True)]
@@ -249,22 +319,44 @@ def cargar_escenario_desde_archivo(
     )
     aristas_celdas = rasterizar_aristas(G, rej)
 
-    # Mapa inicial base (gradiente hacia el centro del polígono) antes de aplicar el CSV
-    X, Y = rej.centroides_xy()
-    cx, cy = 0.5 * (rej.xmin + rej.xmax), 0.5 * (rej.ymin + rej.ymax)
     ell = params_riesgo.ell if params_riesgo else 150.0
-    R_base = np.clip(np.exp(-np.hypot(X - cx, Y - cy) / (2.0 * ell)), 0.05, 1.0)
     ceros = np.zeros(rej.shape, dtype=float)
-    mapa_base = MapaRiesgo(
-        R=R_base,
-        capa_rio=R_base.copy(),
-        capa_agua=ceros.copy(),
-        capa_poblacion=ceros.copy(),
-        capa_criaderos=ceros.copy(),
-        mascara_rio=np.zeros(rej.shape, dtype=bool),
-        pesos_efectivos=(1.0, 0.0, 0.0, 0.0),
-        tiene_criaderos=False,
-    )
+    rios_geoms = cargar_rios_geojson(ruta_rios, crs_destino=crs) if ruta_rios is not None else []
+
+    if rios_geoms:
+        capa_rio = calcular_capa_rio(rej, rios_geoms, ell=ell)
+        if float(np.sum(capa_rio)) <= 0.0:
+            raise ValueError(
+                "La capa de ríos cargada no produce influencia positiva en la rejilla (posible desajuste de CRS o zona)."
+            )
+        mascara_rio = rej.calcular_mascara_rio(rios_geoms)
+        mapa_base = MapaRiesgo(
+            R=capa_rio.copy(),
+            capa_rio=capa_rio,
+            capa_agua=ceros.copy(),
+            capa_poblacion=ceros.copy(),
+            capa_criaderos=ceros.copy(),
+            mascara_rio=mascara_rio,
+            pesos_efectivos=(1.0, 0.0, 0.0, 0.0),
+            tiene_criaderos=False,
+        )
+    else:
+        # SUPUESTO sintético inicial (degradado hacia el centro del polígono cuando no hay
+        # capa hidrográfica cargada): NO se almacena en capa_rio ni en mascara_rio.
+        X, Y = rej.centroides_xy()
+        cx, cy = 0.5 * (rej.xmin + rej.xmax), 0.5 * (rej.ymin + rej.ymax)
+        R_base = np.clip(np.exp(-np.hypot(X - cx, Y - cy) / (2.0 * ell)), 0.05, 1.0)
+        mapa_base = MapaRiesgo(
+            R=R_base,
+            capa_rio=ceros.copy(),
+            capa_agua=ceros.copy(),
+            capa_poblacion=ceros.copy(),
+            capa_criaderos=ceros.copy(),
+            mascara_rio=np.zeros(rej.shape, dtype=bool),
+            pesos_efectivos=(0.0, 0.0, 0.0, 0.0),
+            tiene_criaderos=False,
+        )
+
     esc = EscenarioCiudad(
         nombre=nombre or f"Calles reales ({Path(ruta_calles).name})",
         grafo=G,
@@ -274,5 +366,7 @@ def cargar_escenario_desde_archivo(
         crs=crs,
     )
     if ruta_csv_riesgo is not None:
-        esc = aplicar_csv_a_escenario(esc, ruta_csv_riesgo, ell_focos=ell)
+        esc = aplicar_csv_a_escenario(
+            esc, ruta_csv_riesgo, ell_focos=ell, params_riesgo=params_riesgo
+        )
     return esc

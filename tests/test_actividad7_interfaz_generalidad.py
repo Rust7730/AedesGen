@@ -100,10 +100,20 @@ def test_interfaz_pyside6_headless_ejecuta_optimizacion(tmp_path: Path):
     assert ventana.ultimo_resultado is not None
     assert ventana.lbl_img_rutas.pixmap() is not None and not ventana.lbl_img_rutas.pixmap().isNull()
 
-    # Probar edición interactiva en la tabla de rejilla (QTableWidget)
+    # Probar edición interactiva en la tabla de rejilla (QTableWidget) sin redondear celdas intactas
+    r_original = ventana.escenario_actual.mapa_riesgo.R.copy()
+    cria_original = ventana.escenario_actual.mapa_riesgo.capa_criaderos.copy()
     ventana.tabla_rejilla.item(0, 0).setText("0.95")
     esc_edit = ventana.aplicar_ediciones_rejilla()
     assert esc_edit.mapa_riesgo.R[0, 0] == pytest.approx(0.95)
+    # Todas las celdas no editadas deben conservar exactamente su precisión float64 original
+    mascara_otras = ~((__import__("numpy").indices(r_original.shape)[0] == 0) & (__import__("numpy").indices(r_original.shape)[1] == 0))
+    assert __import__("numpy").allclose(
+        esc_edit.mapa_riesgo.R[mascara_otras], r_original[mascara_otras], atol=0.0, rtol=0.0
+    )
+    assert __import__("numpy").allclose(
+        esc_edit.mapa_riesgo.capa_criaderos[mascara_otras], cria_original[mascara_otras], atol=0.0, rtol=0.0
+    )
 
     # Probar carga de CSV de riesgo sobre el escenario
     csv_in = tmp_path / "focos.csv"
