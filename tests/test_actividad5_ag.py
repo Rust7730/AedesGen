@@ -225,3 +225,32 @@ def test_resultado_ag_guarda_alternativas_factible_y_que_cumple_meta():
     assert res.alternativa_cumple is not None and res.alternativa_cumple[1].cumple_meta
     res_imposible = ejecutar_ag(esc, lim, ps, replace(pa, E_min=1.0), pag)
     assert res_imposible.alternativa_cumple is None
+
+
+def test_top3_diverso_descarta_planes_casi_iguales():
+    from aedesgen.ag import seleccionar_top_diverso
+
+    a = frozenset({1, 2, 3, 4})
+    casi_a = frozenset({1, 2, 3, 5})  # Jaccard 0.6 con a
+    b = frozenset({7, 8, 9})
+    cands = [(0.20, a, 2), (0.19, casi_a, 2), (0.18, b, 2), (0.17, casi_a, 3)]
+    idx, diverso = seleccionar_top_diverso(cands, k=3)
+    assert idx == [0, 2, 3] and diverso  # el casi igual queda fuera; otro Nu sí entra
+
+    idx2, diverso2 = seleccionar_top_diverso(cands[:2], k=3)
+    assert idx2 == [0, 1] and not diverso2  # sin alternativas, se completa y se avisa
+
+
+def test_ag_reporta_avance_y_se_puede_detener():
+    esc, lim, ps, pa = _setup_rapido()
+    pag = ParametrosAG(poblacion=6, k_torneo=3, elitismo=2, max_generaciones=5, paciencia_paro=5)
+    vistos = []
+
+    def avance(registro, n_eval):
+        vistos.append((registro.generacion, n_eval))
+        return registro.generacion < 1  # detener al cerrar la generación 1
+
+    res = ejecutar_ag(esc, lim, ps, pa, pag, al_terminar_generacion=avance)
+    assert res.motivo_paro == "detenido"
+    assert vistos == [(0, 6), (1, 12)]
+    assert res.generaciones_ejecutadas == 2 and len(res.top3) >= 1

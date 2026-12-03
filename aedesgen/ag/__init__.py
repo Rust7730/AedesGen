@@ -4,6 +4,7 @@ from aedesgen.ag.algoritmo import (
     ParametrosAG,
     RegistroGeneracion,
     ResultadoAG,
+    calles_fumigadas,
     cruza_blx_alpha,
     ejecutar_ag,
     firma_rutas,
@@ -11,6 +12,8 @@ from aedesgen.ag.algoritmo import (
     mutacion_gaussiana,
     recortar_a_rango,
     seleccion_torneo,
+    seleccionar_top_diverso,
+    similitud_jaccard,
 )
 from aedesgen.ag.lineas_base import (
     ResultadoLineaBase,
@@ -32,6 +35,7 @@ __all__ = [
     "ResultadoLineaBase",
     "ResultadoRobustez",
     "ResultadoSensibilidad",
+    "calles_fumigadas",
     "cruza_blx_alpha",
     "ejecutar_ag",
     "ejecutar_analisis_sensibilidad",
@@ -44,4 +48,6 @@ __all__ = [
     "mutacion_gaussiana",
     "recortar_a_rango",
     "seleccion_torneo",
+    "seleccionar_top_diverso",
+    "similitud_jaccard",
 ]

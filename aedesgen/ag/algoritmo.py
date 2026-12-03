@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Callable
 
 import numpy as np
 
@@ -81,6 +82,56 @@ class ResultadoAG:
     # plan factible de mayor f que cumple la meta, y plan factible de mayor f (aunque no la cumpla).
     alternativa_cumple: tuple[np.ndarray, EvaluacionObjetivos, EstrategiaDecodificada] | None = None
     alternativa_factible: tuple[np.ndarray, EvaluacionObjetivos, EstrategiaDecodificada] | None = None
+    # True si las 3 estrategias del top cumplen el criterio de diversidad (ver seleccionar_top_diverso)
+    top3_diverso: bool = True
+
+
+# Dos planes se consideran el mismo si comparten más de este porcentaje de calles fumigadas
+SIMILITUD_MAX_TOP3 = 0.5
+
+
+def calles_fumigadas(estrategia: EstrategiaDecodificada) -> frozenset:
+    """Conjunto de calles (sin sentido) que la estrategia fumiga."""
+    return frozenset(
+        frozenset((t.u, t.v)) for ruta in estrategia.rutas_activas for t in ruta.tramos if t.rocia
+    )
+
+
+def similitud_jaccard(a: frozenset, b: frozenset) -> float:
+    """|A ∩ B| / |A ∪ B| ∈ [0, 1]; dos conjuntos vacíos son idénticos (1.0)."""
+    union = len(a | b)
+    return 1.0 if union == 0 else len(a & b) / union
+
+
+def seleccionar_top_diverso(
+    candidatos: list[tuple[float, frozenset, int]],
+    k: int = 3,
+    similitud_max: float = SIMILITUD_MAX_TOP3,
+) -> tuple[list[int], bool]:
+    """Elige ``k`` índices de ``candidatos`` (ya ordenados por f descendente) que sean distintos.
+
+    Cada candidato es ``(f, calles_fumigadas, n_unidades)``. Uno nuevo entra al top si, contra
+    cada elegido, usa otro número de unidades o comparte a lo más ``similitud_max`` de las calles
+    fumigadas (Jaccard). Si no hay suficientes planes distintos, se completa con los siguientes
+    mejores y se devuelve ``diverso=False``.
+    """
+    elegidos: list[int] = []
+    for i, (_, calles, n_u) in enumerate(candidatos):
+        if len(elegidos) == k:
+            break
+        distinto = all(
+            n_u != candidatos[j][2] or similitud_jaccard(calles, candidatos[j][1]) <= similitud_max
+            for j in elegidos
+        )
+        if distinto:
+            elegidos.append(i)
+    diverso = len(elegidos) == min(k, len(candidatos))
+    for i in range(len(candidatos)):
+        if len(elegidos) >= k:
+            break
+        if i not in elegidos:
+            elegidos.append(i)
+    return elegidos, diverso
 
 
 def firma_rutas(estrategia: EstrategiaDecodificada) -> tuple:
@@ -166,8 +217,14 @@ def ejecutar_ag(
     params_apt: ParametrosAptitud,
     params_ag: ParametrosAG | None = None,
     guardar_historial_mejor: bool = False,
+    al_terminar_generacion: Callable[[RegistroGeneracion, int], bool | None] | None = None,
 ) -> ResultadoAG:
-    """Ejecuta el algoritmo genético completo con elitismo y criterio de paro (§12)."""
+    """Ejecuta el algoritmo genético completo con elitismo y criterio de paro (§12).
+
+    ``al_terminar_generacion(registro, n_evaluaciones)`` se llama al cerrar cada generación
+    (p. ej. para una barra de avance); si devuelve ``False`` la corrida se detiene y se
+    entrega lo mejor encontrado hasta ese momento (``motivo_paro = "detenido"``).
+    """
     cfg = params_ag or ParametrosAG()
     rng = np.random.default_rng(cfg.semilla)
     low, high = limites.limites_vectores()
@@ -182,7 +239,8 @@ def ejecutar_ag(
     aptitudes = np.zeros(cfg.poblacion, dtype=float)
     n_evaluaciones = 0
     # Archivo de toda la corrida: mejor cromosoma por firma de rutas (para un top 3 distinto)
-    archivo: dict[tuple, tuple[float, np.ndarray]] = {}
+    # Valor: (f, cromosoma, calles fumigadas, n.º de unidades activas) para el top 3 diverso
+    archivo: dict[tuple, tuple[float, np.ndarray, frozenset, int]] = {}
     # Mejores alternativas para el diagnóstico (no alteran la búsqueda)
     alt_cumple: tuple[float, np.ndarray] | None = None
     alt_factible: tuple[float, np.ndarray] | None = None
@@ -200,7 +258,9 @@ def ejecutar_ag(
             firma = firma_rutas(est)
             previo = archivo.get(firma)
             if previo is None or ev.f > previo[0]:
-                archivo[firma] = (ev.f, poblacion[i].copy())
+                archivo[firma] = (
+                    ev.f, poblacion[i].copy(), calles_fumigadas(est), len(est.rutas_activas)
+                )
             if ev.factible and (alt_factible is None or ev.f > alt_factible[0]):
                 alt_factible = (ev.f, poblacion[i].copy())
             if ev.cumple_meta and (alt_cumple is None or ev.f > alt_cumple[0]):
@@ -222,6 +282,11 @@ def ejecutar_ag(
                 mejor_eval=evaluaciones[idx_mejor],
             )
         )
+
+        if al_terminar_generacion is not None:
+            if al_terminar_generacion(historial[-1], n_evaluaciones) is False:
+                motivo_paro = "detenido"
+                break
 
         # Criterio de paro por estancamiento (mejora relativa <= umbral durante paciencia_paro)
         if mejor_ref <= 0.0:
@@ -278,12 +343,16 @@ def ejecutar_ag(
 
         poblacion = nueva_pob
 
-    # Top 3 de estrategias DISTINTAS (rutas diferentes) entre todo lo evaluado en la corrida
-    candidatos = sorted(archivo.values(), key=lambda par: -par[0])[:3]
+    # Top 3 de estrategias DISTINTAS: firma de rutas diferente y, además, otro número de unidades
+    # o a lo más 50 % de calles fumigadas en común (seleccionar_top_diverso) entre todo lo evaluado.
+    ordenados = sorted(archivo.values(), key=lambda par: -par[0])
+    candidatos = [(f_c, calles, n_u) for f_c, _, calles, n_u in ordenados]
+    indices, top3_diverso = seleccionar_top_diverso(candidatos, k=3)
     top3: list[
         tuple[np.ndarray, EvaluacionObjetivos, EstrategiaDecodificada, ResultadoSimulacion]
     ] = []
-    for posicion, (_, cand) in enumerate(candidatos):
+    for posicion, idx_c in enumerate(indices):
+        cand = ordenados[idx_c][1]
         ev, est, sim = evaluar_cromosoma(
             cand,
             escenario,
@@ -319,4 +388,5 @@ def ejecutar_ag(
         evaluaciones=n_evaluaciones,
         alternativa_cumple=alternativa_cumple,
         alternativa_factible=alternativa_factible,
+        top3_diverso=top3_diverso,
     )
