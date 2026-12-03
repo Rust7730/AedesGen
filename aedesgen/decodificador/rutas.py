@@ -127,6 +127,9 @@ class RutaUnidad:
     t_fin: float
     q_l_km: float
     tramos: list[TramoRuta] = field(default_factory=list)
+    # Por qué terminó: "horario", "tanque", "sin_pendientes" (no queda calle por fumigar
+    # alcanzable a tiempo), "sin_salida" o "" (inactiva)
+    motivo_fin: str = ""
 
     @property
     def longitud_total_m(self) -> float:
@@ -279,6 +282,67 @@ def puntaje_salida(
     )
 
 
+MOTIVOS_FIN = {
+    "horario": "se acabó su tiempo de ruta",
+    "tanque": "vació el tanque",
+    "sin_pendientes": "no quedan calles por fumigar a su alcance",
+    "sin_salida": "llegó a una calle sin salida",
+}
+
+
+# Por grafo: lista de calles (inicio, arista, largo) y caminos más cortos por esquina de origen.
+# Los grafos no se modifican después de construir el escenario.
+_CAMINOS: "weakref.WeakKeyDictionary[nx.MultiDiGraph, tuple[list, dict]]" = weakref.WeakKeyDictionary()
+
+
+def _datos_caminos(G: nx.MultiDiGraph) -> tuple[list, dict]:
+    entrada = _CAMINOS.get(G)
+    if entrada is None:
+        aristas = [
+            (u, (u, v, int(k)), float(d["length"])) for u, v, k, d in G.edges(keys=True, data=True)
+        ]
+        entrada = (aristas, {})
+        _CAMINOS[G] = entrada
+    return entrada
+
+
+def _camino_a_calle_pendiente(
+    G: nx.MultiDiGraph,
+    origen: Any,
+    es_pendiente,
+    riesgos: Mapping[tuple[Any, Any, int], float],
+    alcance_m: float,
+) -> list[tuple[Any, Any, int]] | None:
+    """Camino más corto (por calles, respetando sentidos) hasta la calle pendiente más cercana.
+
+    Devuelve las aristas de traslado hasta el inicio de esa calle seguidas de la propia calle
+    pendiente, o ``None`` si no hay ninguna alcanzable dentro de ``alcance_m`` metros.
+    En empate de distancia elige la calle de mayor riesgo.
+    """
+    aristas, por_origen = _datos_caminos(G)
+    if origen not in por_origen:
+        por_origen[origen] = nx.single_source_dijkstra(G, origen, weight="length")
+    distancias, caminos = por_origen[origen]
+    mejor = None
+    for u, e, largo in aristas:
+        d = distancias.get(u)
+        if d is None or d + largo > alcance_m + 1e-9 or not es_pendiente(e):
+            continue
+        clave = (round(d, 6), -float(riesgos.get(e, 0.0)), str(e[1]), e[2])
+        if mejor is None or clave < mejor[0]:
+            mejor = (clave, u, e)
+    if mejor is None:
+        return None
+    _, nodo, e_obj = mejor
+    nodos = caminos[nodo]
+    camino = []
+    for a, b in zip(nodos[:-1], nodos[1:]):
+        k = min(G[a][b], key=lambda kk: float(G[a][b][kk]["length"]))
+        camino.append((a, b, int(k)))
+    camino.append(e_obj)
+    return camino
+
+
 def decodificar_cromosoma(
     cromosoma: np.ndarray,
     G: nx.MultiDiGraph,
@@ -292,6 +356,10 @@ def decodificar_cromosoma(
       todas las calles tienen riesgo 0 y solo se rocían con umbral 0.
     - Una calle ya fumigada (por cualquier unidad) no se vuelve a rociar: si la ruta pasa
       otra vez por ella, ese tramo es traslado. Así no hay doble dosis en la misma jornada.
+    - En cada esquina se elige entre las calles **pendientes** (riesgo ≥ umbral y sin fumigar).
+      Si no sale ninguna, la unidad toma el camino más corto a la calle pendiente más cercana
+      (reparación heurística: no da vueltas por calles ya fumigadas) y, si ninguna es
+      alcanzable en el tiempo que le queda, termina su ruta (``motivo_fin``).
     - El conteo de calles visitadas (``visitas_compartidas``) se comparte entre todas las
       unidades activas para coordinar la flota y evitar duplicar fumigación sobre la misma calle.
     - Si se pasa ``v_tanque`` (> 0), cada unidad lleva su inventario de tanque físico y deja
@@ -330,26 +398,54 @@ def decodificar_cromosoma(
         t_actual = hk
         tanque_restante = float(v_tanque) if v_tanque is not None else math.inf
 
+        t_limite = (
+            min(limites.h_fin, hk + limites.duracion_max_ruta_s)
+            if limites.duracion_max_ruta_s is not None
+            else limites.h_fin
+        )
+        motivo_fin = "horario"
+        camino: list[tuple[Any, Any, int]] = []  # traslado planeado hacia la siguiente calle pendiente
+
+        def es_pendiente(e, _umbral=umbral):
+            return float(riesgos.get(e, 0.0)) >= _umbral and frozenset(e[:2]) not in calles_rociadas
+
         for _ in range(limites.n):
             if v_tanque is not None and tanque_restante <= 1e-9:
+                motivo_fin = "tanque"
                 break  # tanque vacío: la unidad concluye su jornada
 
             salidas = salidas_permitidas(G, nodo_actual, nodo_anterior)
             if not salidas:
+                motivo_fin = "sin_salida"
                 break  # m = 0: terminación limpia
-            # max() conserva la primera salida en empate: orden determinista por ángulo
-            arista = max(
-                salidas,
-                key=lambda e: puntaje_salida(
-                    G,
-                    e,
-                    riesgos.get(e, 0.0),
-                    visitas_compartidas.get(frozenset(e[:2]), 0),
-                    w_r,
-                    w_e,
-                    theta,
-                ),
-            )
+            pendientes = [e for e in salidas if es_pendiente(e)]
+            if pendientes:
+                camino = []
+                # Entre las calles pendientes que salen de esta esquina decide el cromosoma
+                # (riesgo, evitar repetir, dirección); max() conserva la primera en empate
+                arista = max(
+                    pendientes,
+                    key=lambda e: puntaje_salida(
+                        G,
+                        e,
+                        riesgos.get(e, 0.0),
+                        visitas_compartidas.get(frozenset(e[:2]), 0),
+                        w_r,
+                        w_e,
+                        theta,
+                    ),
+                )
+            else:
+                # Reparación: sin calles pendientes aquí, va directo (camino más corto) a la
+                # siguiente calle pendiente en lugar de dar vueltas; si no hay ninguna alcanzable
+                # en el tiempo que le queda, termina su ruta.
+                if not camino or camino[0][0] != nodo_actual:
+                    alcance = max(0.0, (t_limite - t_actual) * limites.v_ms)
+                    camino = _camino_a_calle_pendiente(G, nodo_actual, es_pendiente, riesgos, alcance) or []
+                if not camino:
+                    motivo_fin = "sin_pendientes"
+                    break
+                arista = camino.pop(0)
             u, v, key = arista
             data = G.edges[u, v, key]
             longitud_m = float(data["length"])
@@ -357,12 +453,8 @@ def decodificar_cromosoma(
             dt_tramo = longitud_m / limites.v_ms
 
             # Corte estricto de horario (§6) y duración máxima de recorrido por unidad
-            t_limite = (
-                min(limites.h_fin, hk + limites.duracion_max_ruta_s)
-                if limites.duracion_max_ruta_s is not None
-                else limites.h_fin
-            )
             if t_actual + dt_tramo > t_limite + 1e-9:
+                motivo_fin = "horario"
                 break
 
             riesgo_e = float(riesgos.get(arista, 0.0))
@@ -410,6 +502,7 @@ def decodificar_cromosoma(
                 t_fin=t_actual,
                 q_l_km=qk,
                 tramos=tramos,
+                motivo_fin=motivo_fin,
             )
         )
 

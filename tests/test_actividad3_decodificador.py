@@ -200,23 +200,43 @@ def _escenario_y_riesgos():
 
 
 @pytest.mark.kg("ruta_por_preferencias", "corte_horario_hfin")
-def test_ruta_por_preferencias_usa_toda_la_ventana_y_evita_repetir():
+def test_ruta_fumiga_todo_lo_pendiente_sin_dar_vueltas_y_termina_a_tiempo():
     esc, riesgos = _escenario_y_riesgos()
-    lim = _limites_sinteticos()  # ventana de 2 h, tope n = 30 tramos
+    lim = _limites_sinteticos()  # ventana de 2 h
     lim_largo = LimitesCromosoma(xmin=0.0, xmax=400.0, ymin=0.0, ymax=400.0, U=1,
                                  h_ini=lim.h_ini, h_fin=lim.h_ini + 1800.0)
-    x = np.array([1.0, 200.0, 200.0, lim_largo.h_ini, 1.0, 0.5, 1.0, 0.0, 0.0])
+    x = np.array([1.0, 200.0, 200.0, lim_largo.h_ini, 1.0, 0.5, 1.0, 0.0, 0.0])  # umbral 0
     ruta = decodificar_cromosoma(x, esc.grafo, lim_largo, riesgos).rutas[0]
-    # Sin tope de n, la ruta termina por horario: el siguiente tramo (24 s) ya no cabe
-    assert lim_largo.h_fin - ruta.t_fin < 100.0 / lim_largo.v_ms + 1e-6
-    assert len(ruta.tramos) > 30
+    calles = {frozenset((u, v)) for u, v, _ in esc.grafo.edges(keys=True)}
+    fumigadas = [frozenset((t.u, t.v)) for t in ruta.tramos if t.rocia]
+    # Con 30 min alcanza para la colonia de prueba: fumiga cada calle una sola vez y regresa
+    assert set(fumigadas) == calles and len(fumigadas) == len(calles)
+    assert ruta.motivo_fin == "sin_pendientes" and ruta.t_fin < lim_largo.h_fin
+    # El traslado es mínimo: menos de la mitad de lo fumigado
+    km_traslado = sum(t.longitud_km for t in ruta.tramos if not t.rocia)
+    assert km_traslado < 0.5 * sum(t.longitud_km for t in ruta.tramos if t.rocia)
 
-    # Con mucho rechazo a repetir, recorre más calles distintas que sin rechazo
-    sin_rechazo = x.copy()
-    sin_rechazo[6] = 0.0
-    distintas = lambda r: len({frozenset((t.u, t.v)) for t in r.tramos})
-    r_sin = decodificar_cromosoma(sin_rechazo, esc.grafo, lim_largo, riesgos).rutas[0]
-    assert distintas(ruta) > distintas(r_sin)
+    # Con poco tiempo termina por horario: el siguiente tramo ya no cabe
+    lim_corto = LimitesCromosoma(xmin=0.0, xmax=400.0, ymin=0.0, ymax=400.0, U=1,
+                                 h_ini=lim.h_ini, h_fin=lim.h_ini + 300.0)
+    corta = decodificar_cromosoma(x, esc.grafo, lim_corto, riesgos).rutas[0]
+    assert corta.motivo_fin == "horario"
+    assert lim_corto.h_fin - corta.t_fin < 100.0 / lim_corto.v_ms + 1e-6
+
+
+def test_sin_calles_pendientes_cerca_va_por_el_camino_mas_corto():
+    import networkx as nx
+    from aedesgen.decodificador.rutas import _camino_a_calle_pendiente
+
+    esc, riesgos = _escenario_y_riesgos()
+    G = esc.grafo
+    origen = next(iter(G.nodes))
+    objetivo = max(riesgos, key=riesgos.get)
+    camino = _camino_a_calle_pendiente(G, origen, lambda e: e == objetivo, riesgos, 1e9)
+    assert camino[-1] == objetivo
+    largo = sum(float(G.edges[e]["length"]) for e in camino[:-1])
+    assert largo == pytest.approx(nx.shortest_path_length(G, origen, objetivo[0], weight="length"))
+    assert _camino_a_calle_pendiente(G, origen, lambda e: e == objetivo, riesgos, 1.0) is None or largo <= 1.0
 
 
 @pytest.mark.kg("umbral_rociado", "deposito_ql")
