@@ -1,7 +1,10 @@
 build/
+cache/
 .venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
 .ruff_cache/
 *.egg-info/
+*.zip
+2026_C3_FIA_AG_243768/
