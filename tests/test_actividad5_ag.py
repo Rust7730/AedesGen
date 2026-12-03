@@ -254,3 +254,37 @@ def test_ag_reporta_avance_y_se_puede_detener():
     assert res.motivo_paro == "detenido"
     assert vistos == [(0, 6), (1, 12)]
     assert res.generaciones_ejecutadas == 2 and len(res.top3) >= 1
+
+
+def test_reajustar_evaluacion_coincide_con_evaluar_de_nuevo():
+    from dataclasses import replace
+    from aedesgen.aptitud import evaluar_cromosoma, reajustar_evaluacion
+
+    esc, lim, ps, pa = _setup_rapido()
+    pag = ParametrosAG(poblacion=6, k_torneo=3, elitismo=2, max_generaciones=2, paciencia_paro=2)
+    res = ejecutar_ag(esc, lim, ps, pa, pag)
+    nuevos = replace(pa, B=2000.0, Q_max=5.0, E_min=0.3)
+    for plan in res.planes[:5]:
+        directo, _, _ = evaluar_cromosoma(plan.cromosoma, esc, lim, ps, nuevos)
+        rapido = reajustar_evaluacion(plan.evaluacion, nuevos)
+        assert rapido.f == pytest.approx(directo.f)
+        assert rapido.P == pytest.approx(directo.P)
+        assert (rapido.factible, rapido.cumple_meta) == (directo.factible, directo.cumple_meta)
+
+
+def test_analisis_de_escenario_presupuesto_minimo_y_flota_monotona():
+    from dataclasses import replace
+    from aedesgen.ag import analizar_escenario
+
+    esc, lim, ps, pa = _setup_rapido()
+    pag = ParametrosAG(poblacion=8, k_torneo=3, elitismo=2, max_generaciones=3, paciencia_paro=3)
+    res = ejecutar_ag(esc, lim, ps, pa, pag)
+    a = analizar_escenario(res.planes, replace(pa, E_min=0.0), lim.U, esc)
+    # Con meta 0 el más barato que la cumple es el de menor costo sin pasar Q_max
+    baratos = [p.evaluacion.K for p in res.planes if p.evaluacion.Q <= pa.Q_max]
+    assert a.presupuesto_minimo_meta == pytest.approx(min(baratos))
+    # Con más unidades disponibles nunca se cubre menos
+    coberturas = [op.evaluacion.E_hat for op in a.por_unidades if op.evaluacion is not None]
+    assert coberturas == sorted(coberturas)
+    # Meta imposible: no hay presupuesto que alcance
+    assert analizar_escenario(res.planes, replace(pa, E_min=1.0), lim.U).presupuesto_minimo_meta is None

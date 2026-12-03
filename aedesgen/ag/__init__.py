@@ -2,6 +2,7 @@
 
 from aedesgen.ag.algoritmo import (
     ParametrosAG,
+    PlanEvaluado,
     RegistroGeneracion,
     ResultadoAG,
     calles_fumigadas,
@@ -14,6 +15,13 @@ from aedesgen.ag.algoritmo import (
     seleccion_torneo,
     seleccionar_top_diverso,
     similitud_jaccard,
+)
+from aedesgen.ag.escenarios import (
+    AnalisisEscenario,
+    OpcionFlota,
+    analizar_escenario,
+    decodificar_plan,
+    explorar_flota,
 )
 from aedesgen.ag.lineas_base import (
     ResultadoLineaBase,
@@ -29,7 +37,13 @@ from aedesgen.ag.validacion import (
 )
 
 __all__ = [
+    "AnalisisEscenario",
+    "OpcionFlota",
+    "analizar_escenario",
+    "decodificar_plan",
+    "explorar_flota",
     "ParametrosAG",
+    "PlanEvaluado",
     "RegistroGeneracion",
     "ResultadoAG",
     "ResultadoLineaBase",

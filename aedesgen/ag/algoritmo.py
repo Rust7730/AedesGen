@@ -64,6 +64,15 @@ class RegistroGeneracion:
     mejor_eval: EvaluacionObjetivos
 
 
+@dataclass(frozen=True)
+class PlanEvaluado:
+    """Un plan distinto evaluado en la corrida (el mejor cromosoma de cada conjunto de rutas)."""
+
+    cromosoma: np.ndarray
+    evaluacion: EvaluacionObjetivos
+    limites: LimitesCromosoma
+
+
 @dataclass
 class ResultadoAG:
     """Resultado completo de una corrida reproducible del algoritmo genético."""
@@ -84,6 +93,8 @@ class ResultadoAG:
     alternativa_factible: tuple[np.ndarray, EvaluacionObjetivos, EstrategiaDecodificada] | None = None
     # True si las 3 estrategias del top cumplen el criterio de diversidad (ver seleccionar_top_diverso)
     top3_diverso: bool = True
+    # Todos los planes distintos evaluados (para el análisis «¿qué pasaría si…?» sin re-simular)
+    planes: list[PlanEvaluado] = field(default_factory=list)
 
 
 # Dos planes se consideran el mismo si comparten más de este porcentaje de calles fumigadas
@@ -240,7 +251,7 @@ def ejecutar_ag(
     n_evaluaciones = 0
     # Archivo de toda la corrida: mejor cromosoma por firma de rutas (para un top 3 distinto)
     # Valor: (f, cromosoma, calles fumigadas, n.º de unidades activas) para el top 3 diverso
-    archivo: dict[tuple, tuple[float, np.ndarray, frozenset, int]] = {}
+    archivo: dict[tuple, tuple[float, np.ndarray, frozenset, int, EvaluacionObjetivos]] = {}
     # Mejores alternativas para el diagnóstico (no alteran la búsqueda)
     alt_cumple: tuple[float, np.ndarray] | None = None
     alt_factible: tuple[float, np.ndarray] | None = None
@@ -259,7 +270,7 @@ def ejecutar_ag(
             previo = archivo.get(firma)
             if previo is None or ev.f > previo[0]:
                 archivo[firma] = (
-                    ev.f, poblacion[i].copy(), calles_fumigadas(est), len(est.rutas_activas)
+                    ev.f, poblacion[i].copy(), calles_fumigadas(est), len(est.rutas_activas), ev
                 )
             if ev.factible and (alt_factible is None or ev.f > alt_factible[0]):
                 alt_factible = (ev.f, poblacion[i].copy())
@@ -346,7 +357,7 @@ def ejecutar_ag(
     # Top 3 de estrategias DISTINTAS: firma de rutas diferente y, además, otro número de unidades
     # o a lo más 50 % de calles fumigadas en común (seleccionar_top_diverso) entre todo lo evaluado.
     ordenados = sorted(archivo.values(), key=lambda par: -par[0])
-    candidatos = [(f_c, calles, n_u) for f_c, _, calles, n_u in ordenados]
+    candidatos = [(f_c, calles, n_u) for f_c, _, calles, n_u, _ in ordenados]
     indices, top3_diverso = seleccionar_top_diverso(candidatos, k=3)
     top3: list[
         tuple[np.ndarray, EvaluacionObjetivos, EstrategiaDecodificada, ResultadoSimulacion]
@@ -389,4 +400,5 @@ def ejecutar_ag(
         alternativa_cumple=alternativa_cumple,
         alternativa_factible=alternativa_factible,
         top3_diverso=top3_diverso,
+        planes=[PlanEvaluado(crom, ev_p, limites) for _, crom, _, _, ev_p in ordenados],
     )

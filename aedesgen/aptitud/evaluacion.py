@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from typing import Iterable
 
@@ -351,6 +351,53 @@ def calcular_penalizacion(
     return P, v_tanque, v_Q, v_K
 
 
+def aptitud_multiplicativa(
+    E_hat: float, Q: float, W: float, K: float, P: float, params: ParametrosAptitud
+) -> float:
+    """f = Ê · 1/(1+Q/Q_ref) · 1/(1+W) · 1/(1+K/K_ref) · P, recortada a [0, 1] (§9 y §10)."""
+    f = (
+        E_hat
+        * (1.0 / (1.0 + Q / params.Q_ref))
+        * (1.0 / (1.0 + W))
+        * (1.0 / (1.0 + K / params.k_ref_efectivo))
+        * P
+    )
+    return float(np.clip(f, 0.0, 1.0))
+
+
+def reajustar_evaluacion(
+    evaluacion: EvaluacionObjetivos, params: ParametrosAptitud
+) -> EvaluacionObjetivos:
+    """Recalcula P, f, factibilidad y meta de un plan ya simulado con otros límites.
+
+    Ê, Q, W, K y los km no dependen de ``B``, ``Q_max`` ni ``E_min``, así que un plan evaluado
+    se puede volver a juzgar con un presupuesto, un tope de insecticida o una meta distintos
+    sin volver a simularlo (análisis «¿qué pasaría si…?»). La violación de tanque se conserva:
+    cambiar el tanque sí cambia las rutas y exige volver a correr el AG.
+    """
+    tol = 1e-12
+    exceso_Q = (evaluacion.Q - params.Q_max) / params.Q_max
+    v_Q = exceso_Q if exceso_Q > tol else 0.0
+    exceso_K = (evaluacion.K - params.B) / params.B
+    v_K = exceso_K if exceso_K > tol else 0.0
+    v_t = evaluacion.violacion_tanque
+    P = 1.0 / (1.0 + params.factor_penalizacion * (v_t + v_Q + v_K))
+    factible = v_t == 0.0 and v_Q == 0.0 and v_K == 0.0
+    sin_exposicion = evaluacion.f == 0.0 and evaluacion.E_hat == 0.0
+    f = 0.0 if sin_exposicion else aptitud_multiplicativa(
+        evaluacion.E_hat, evaluacion.Q, evaluacion.W, evaluacion.K, P, params
+    )
+    return replace(
+        evaluacion,
+        P=P,
+        f=f,
+        factible=factible,
+        violacion_Q=v_Q,
+        violacion_K=v_K,
+        cumple_meta=bool(factible and evaluacion.E_hat + 1e-12 >= params.E_min),
+    )
+
+
 def evaluar_objetivos(
     estrategia: EstrategiaDecodificada,
     sim: ResultadoSimulacion,
@@ -377,14 +424,7 @@ def evaluar_objetivos(
     else:
         E_hat = calcular_riesgo_eliminado(R, sim.s)
         W = calcular_desperdicio(sim.E, R, sim.E_fuga)
-        f = (
-            E_hat
-            * (1.0 / (1.0 + Q / params.Q_ref))
-            * (1.0 / (1.0 + W))
-            * (1.0 / (1.0 + K / params.k_ref_efectivo))
-            * P
-        )
-        f = float(np.clip(f, 0.0, 1.0))
+        f = aptitud_multiplicativa(E_hat, Q, W, K, P, params)
 
     cumple_meta = bool(factible and (E_hat + 1e-12 >= params.E_min))
     return EvaluacionObjetivos(
