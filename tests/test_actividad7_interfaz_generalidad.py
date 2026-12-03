@@ -90,6 +90,9 @@ def test_interfaz_pyside6_headless_ejecuta_optimizacion(tmp_path: Path):
 
     app = QApplication.instance() or QApplication([])
     ventana = VentanaAedesGen()
+    cfg_def = ConfiguracionInterfaz()
+    assert ventana.spin_pob.value() == cfg_def.poblacion == 80
+    assert ventana.spin_gen.value() == cfg_def.max_generaciones == 150
     ventana.combo_ciudad.setCurrentIndex(1)  # Segunda ciudad sin criaderos
     ventana.spin_pob.setValue(6)
     ventana.spin_gen.setValue(2)
