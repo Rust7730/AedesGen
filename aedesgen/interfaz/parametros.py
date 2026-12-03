@@ -55,6 +55,7 @@ class ConfiguracionInterfaz:
     # Escalas fijas de referencia en f, desacopladas de las cotas Q_max y B
     Q_ref: float = 100.0
     K_ref: float | None = None
+    E_min: float = 0.50  # Meta mínima de riesgo eliminado Ê_min ∈ [0, 1] (50 % por defecto)
 
     # Algoritmo genético (§12)
     poblacion: int = 80
@@ -119,6 +120,7 @@ class ConfiguracionInterfaz:
             V_tanque=self.V_tanque,
             Q_ref=self.Q_ref,
             K_ref=self.K_ref,
+            E_min=self.E_min,
         )
 
     def a_parametros_ag(self) -> ParametrosAG:

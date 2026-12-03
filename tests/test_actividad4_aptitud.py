@@ -231,3 +231,48 @@ def test_aptitud_desacopla_referencias_de_cotas_y_mantiene_invarianza_monetaria(
         ParametrosAptitud(Q_ref=float("nan"))
     with pytest.raises(ValueError):
         ParametrosAptitud(K_ref=float("inf"))
+    with pytest.raises(ValueError):
+        ParametrosAptitud(E_min=-0.1)
+    with pytest.raises(ValueError):
+        ParametrosAptitud(E_min=1.2)
+
+
+def test_diagnostico_plan_tres_estados_y_cumple_meta():
+    from aedesgen.aptitud import diagnosticar_plan
+
+    R = np.array([[0.9, 0.2], [0.1, 0.8]])
+    E_alto = np.array([[0.05, 0.01], [0.0, 0.04]])
+    E_bajo = np.array([[0.004, 0.001], [0.0, 0.003]])
+    sim_alto = ResultadoSimulacion(
+        C_final=np.zeros_like(R), E=E_alto, E_fuga=0.0, s=np.exp(-50.0 * E_alto),
+        n_pasos=10, t_ini=0.0, t_max=100.0,
+    )
+    sim_bajo = ResultadoSimulacion(
+        C_final=np.zeros_like(R), E=E_bajo, E_fuga=0.0, s=np.exp(-50.0 * E_bajo),
+        n_pasos=10, t_ini=0.0, t_max=100.0,
+    )
+    est = _estrategia_dummy([10.0, 10.0], [3.0, 3.0])
+
+    # 1. Factible y cumple meta (Ê >= 0.50)
+    p_ok = ParametrosAptitud(c_unidad=1500.0, c_km=15.0, Q_max=25.0, B=4500.0, V_tanque=15.0, E_min=0.50)
+    ev_cumple = evaluar_objetivos(est, sim_alto, R, p_ok)
+    assert ev_cumple.factible and ev_cumple.cumple_meta
+    d_cumple = diagnosticar_plan(ev_cumple, p_ok)
+    assert d_cumple.estado == "cumple"
+    assert "Plan factible:" in d_cumple.mensaje
+
+    # 2. Factible pero insuficiente (Ê < 0.50)
+    ev_insuf = evaluar_objetivos(est, sim_bajo, R, p_ok)
+    assert ev_insuf.factible and not ev_insuf.cumple_meta
+    d_insuf = diagnosticar_plan(ev_insuf, p_ok)
+    assert d_insuf.estado == "insuficiente"
+    assert "solo se cubre" in d_insuf.mensaje and "meta 50 %" in d_insuf.mensaje
+
+    # 3. Infactible (presupuesto por debajo del mínimo para 1 unidad)
+    p_bajo = ParametrosAptitud(c_unidad=1500.0, c_km=15.0, Q_max=25.0, B=1000.0, V_tanque=15.0, E_min=0.50)
+    ev_inf = evaluar_objetivos(est, sim_alto, R, p_bajo)
+    assert not ev_inf.factible and not ev_inf.cumple_meta
+    d_inf = diagnosticar_plan(ev_inf, p_bajo)
+    assert d_inf.estado == "infactible"
+    assert "No es posible operar con estos límites" in d_inf.mensaje
+    assert "Mínimo requerido: 1 unidad" in d_inf.mensaje

@@ -72,6 +72,7 @@ def exportar_tabla_top3(
     resultado: ResultadoAG,
     ruta_csv: Path,
     lineas_base: Sequence[ResultadoLineaBase] | None = None,
+    e_min: float | None = None,
 ) -> Path:
     """Exporta tabla comparativa de objetivos y costos para el top-3 (y líneas base opcionales)."""
     ruta = Path(ruta_csv)
@@ -87,7 +88,14 @@ def exportar_tabla_top3(
         "P",
         "f",
         "factible",
+        "cumple_meta",
     ]
+
+    def _cumple(ev) -> int:
+        if e_min is not None:
+            return int(ev.factible and (ev.E_hat + 1e-12 >= float(e_min)))
+        return int(ev.cumple_meta)
+
     with ruta.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.writer(fh)
         writer.writerow(encabezado)
@@ -104,6 +112,7 @@ def exportar_tabla_top3(
                     f"{ev.P:.6f}",
                     f"{ev.f:.6f}",
                     int(ev.factible),
+                    _cumple(ev),
                 ]
             )
         for lb in lineas_base or []:
@@ -120,6 +129,7 @@ def exportar_tabla_top3(
                     f"{ev.P:.6f}",
                     f"{ev.f:.6f}",
                     int(ev.factible),
+                    _cumple(ev),
                 ]
             )
     return ruta

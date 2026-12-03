@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from aedesgen.ag import ResultadoAG, ejecutar_ag
+from aedesgen.aptitud import DiagnosticoPlan, diagnosticar_plan
 from aedesgen.datos import (
     EscenarioCiudad,
     actualizar_riesgo_escenario,
@@ -51,9 +52,11 @@ from aedesgen.salidas import (
 )
 from aedesgen.validacion_externa import construir_segunda_ciudad_sintetica
 
-RUTA_TUXTLA_GRAPHML = Path("Datos/tuxtla_sabinal.graphml")
-RUTA_TUXTLA_RIO = Path("Datos/tuxtla_sabinal_rio.geojson")
-RUTA_TUXTLA_CSV = Path("Datos/tuxtla_sabinal_focos.csv")
+_RAIZ_PROYECTO = Path(__file__).resolve().parents[2]
+_DIR_DATOS = _RAIZ_PROYECTO / "Datos"
+RUTA_TUXTLA_GRAPHML = _DIR_DATOS / "tuxtla_sabinal.graphml"
+RUTA_TUXTLA_RIO = _DIR_DATOS / "tuxtla_sabinal_rio.geojson"
+RUTA_TUXTLA_CSV = _DIR_DATOS / "tuxtla_sabinal_focos.csv"
 
 
 class VentanaAedesGen(QMainWindow):
@@ -67,6 +70,7 @@ class VentanaAedesGen(QMainWindow):
         self.escenario_actual: EscenarioCiudad | None = None
         self.escenario_personalizado: bool = False
         self.ultimo_resultado: ResultadoAG | None = None
+        self.ultimo_diagnostico: DiagnosticoPlan | None = None
 
         contenedor = QWidget()
         layout_raiz = QHBoxLayout(contenedor)
@@ -111,6 +115,8 @@ class VentanaAedesGen(QMainWindow):
         self.spin_franja = self._dbl(5.0, 300.0, 50.0, 5.0)
         self.spin_B = self._dbl(500.0, 500000.0, 4500.0, 250.0)
         self.spin_Qmax = self._dbl(1.0, 500.0, 25.0, 2.0)
+        self.spin_E_min = self._dbl(0.0, 100.0, 50.0, 5.0)
+        self.spin_E_min.setSuffix(" %")
         self.spin_pob = self._int(4, 200, 12)
         self.spin_gen = self._int(1, 300, 10)
         self.spin_semilla = self._int(0, 999999, 42)
@@ -128,6 +134,7 @@ class VentanaAedesGen(QMainWindow):
         form.addRow("Etiqueta: ancho franja (m):", self.spin_franja)
         form.addRow("Presupuesto B (MXN):", self.spin_B)
         form.addRow("Insecticida Qmax (L):", self.spin_Qmax)
+        form.addRow("Meta cobertura Ê_min:", self.spin_E_min)
         form.addRow("Población AG:", self.spin_pob)
         form.addRow("Generaciones máx.:", self.spin_gen)
         form.addRow("Semilla:", self.spin_semilla)
@@ -210,8 +217,18 @@ class VentanaAedesGen(QMainWindow):
         self.tabs.addTab(self.txt_resumen, "Resumen y Top 3")
         self.tabs.addTab(self.txt_itinerario, "Ruta imprimible")
 
+        panel_der = QWidget()
+        layout_der = QVBoxLayout(panel_der)
+        self.lbl_diagnostico = QLabel("Ejecuta el AG para evaluar factibilidad y meta de cobertura.")
+        self.lbl_diagnostico.setWordWrap(True)
+        self.lbl_diagnostico.setStyleSheet(
+            "padding: 8px; border-radius: 4px; background-color: #f1f5f9; color: #0f172a; font-weight: 600;"
+        )
+        layout_der.addWidget(self.lbl_diagnostico)
+        layout_der.addWidget(self.tabs)
+
         layout_raiz.addWidget(panel_izq, stretch=1)
-        layout_raiz.addWidget(self.tabs, stretch=2)
+        layout_raiz.addWidget(panel_der, stretch=2)
         self.setCentralWidget(contenedor)
 
     @staticmethod
@@ -250,6 +267,7 @@ class VentanaAedesGen(QMainWindow):
             ancho_franja_m=self.spin_franja.value(),
             B=self.spin_B.value(),
             Q_max=self.spin_Qmax.value(),
+            E_min=self.spin_E_min.value() / 100.0,
             poblacion=self.spin_pob.value(),
             max_generaciones=self.spin_gen.value(),
             semilla=self.spin_semilla.value(),
@@ -269,6 +287,10 @@ class VentanaAedesGen(QMainWindow):
                 if RUTA_TUXTLA_GRAPHML.exists():
                     rio_opt = RUTA_TUXTLA_RIO if RUTA_TUXTLA_RIO.exists() else None
                     csv_opt = RUTA_TUXTLA_CSV if RUTA_TUXTLA_CSV.exists() else None
+                    if rio_opt is None:
+                        self.lbl_estado.setText(
+                            f"Advertencia: no se encontró {RUTA_TUXTLA_RIO}; se cargó Tuxtla sin capa de río."
+                        )
                     esc = cargar_escenario_desde_archivo(
                         RUTA_TUXTLA_GRAPHML,
                         ruta_csv_riesgo=csv_opt,
@@ -278,6 +300,9 @@ class VentanaAedesGen(QMainWindow):
                         ruta_rios=rio_opt,
                     )
                 else:
+                    self.lbl_estado.setText(
+                        f"Advertencia: no se encontró {RUTA_TUXTLA_GRAPHML}; se cargó escenario urbano sintético."
+                    )
                     esc = construir_colonia_urbana_1km(dx=cfg.dx, params_riesgo=p_riesgo)
             elif idx == 2:
                 esc = construir_segunda_ciudad_sintetica(dx=cfg.dx, params_riesgo=p_riesgo)
@@ -423,25 +448,38 @@ class VentanaAedesGen(QMainWindow):
         p_ag = cfg.a_parametros_ag()
 
         res = ejecutar_ag(esc, lim, p_sim, p_apt, p_ag, guardar_historial_mejor=True)
+        long_ref_km = (cfg.v_kmh * cfg.duracion_max_ruta_min) / 60.0
+        diag = diagnosticar_plan(res.mejor_eval, p_apt, longitud_ref_unidad_km=long_ref_km)
         self.escenario_actual = esc
         self.ultimo_resultado = res
+        self.ultimo_diagnostico = diag
+        self._mostrar_diagnostico(diag)
 
         lineas = [
+            f"Estado: {diag.mensaje}",
+            "",
             f"Escenario: {esc.nombre}",
             f"Pesos efectivos: {esc.mapa_riesgo.pesos_efectivos}",
             f"Etiqueta: q ∈ [{cfg.q_min:.2f}, {cfg.q_max:.2f}] L/km | κ = {cfg.kappa:.1f} m²/(L·s)",
+            f"Meta de cobertura Ê_min: {cfg.E_min * 100:.0f} % | Presupuesto B: ${cfg.B:,.0f} | Qmax: {cfg.Q_max:.1f} L",
             f"Evaluaciones del AG: {res.evaluaciones}",
             f"Generaciones: {res.generaciones_ejecutadas} ({res.motivo_paro}) | Semilla: {res.semilla}",
             "",
         ]
         for idx, (_, ev, _, _) in enumerate(res.top3, start=1):
+            if not ev.factible:
+                etiqueta_estado = "Infactible (penalizada)"
+            elif ev.cumple_meta:
+                etiqueta_estado = "Cumple meta"
+            else:
+                etiqueta_estado = "Insuficiente (< meta)"
             lineas.append(
-                f"Top #{idx}: f={ev.f:.4f} | Ê={ev.E_hat:.4f} | Q={ev.Q:.2f} L | "
+                f"Top #{idx} [{etiqueta_estado}]: f={ev.f:.4f} | Ê={ev.E_hat:.4f} | Q={ev.Q:.2f} L | "
                 f"W={ev.W:.4f} | K=${ev.K:.2f} | P={ev.P:.4f} | Nu={ev.n_unidades_activas}"
             )
         self.txt_resumen.setPlainText("\n".join(lineas))
         self.txt_itinerario.setPlainText(generar_ruta_imprimible(res.mejor_estrategia))
-        self.lbl_estado.setText(f"Completado · Mejor f = {res.mejor_eval.f:.4f}")
+        self.lbl_estado.setText(f"{diag.mensaje} (f = {res.mejor_eval.f:.4f})")
 
         destino_valido = (
             Path(directorio_salidas)
@@ -461,16 +499,25 @@ class VentanaAedesGen(QMainWindow):
 
         if isinstance(directorio_salidas, (str, Path)):
             exportar_csv_generaciones(res.historial, destino_valido / "generaciones.csv")
-            exportar_tabla_top3(res, destino_valido / "top3.csv")
+            exportar_tabla_top3(res, destino_valido / "top3.csv", e_min=cfg.E_min)
             generar_ruta_imprimible(res.mejor_estrategia, destino_valido / "itinerario.txt")
             exportar_riesgo_csv(esc, destino_valido / "rejilla_riesgo.csv")
             if generar_video:
                 generar_video_simulacion_ag(esc, res, destino_valido / "simulacion_ag.mp4", fps=4)
             self.lbl_estado.setText(
-                f"Exportado en {destino_valido} · Mejor f = {res.mejor_eval.f:.4f}"
+                f"Exportado en {destino_valido} · {diag.mensaje}"
             )
 
         return res
+
+    def _mostrar_diagnostico(self, diag: DiagnosticoPlan) -> None:
+        estilos = {
+            "cumple": "padding: 8px; border-radius: 4px; background-color: #dcfce7; color: #14532d; font-weight: 600;",
+            "insuficiente": "padding: 8px; border-radius: 4px; background-color: #fef3c7; color: #78350f; font-weight: 600;",
+            "infactible": "padding: 8px; border-radius: 4px; background-color: #fee2e2; color: #7f1d1d; font-weight: 600;",
+        }
+        self.lbl_diagnostico.setText(diag.mensaje)
+        self.lbl_diagnostico.setStyleSheet(estilos.get(diag.estado, estilos["insuficiente"]))
 
     @staticmethod
     def _mostrar_imagen(label: QLabel, ruta_png: Path) -> None:

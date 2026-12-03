@@ -41,6 +41,7 @@ class ParametrosAptitud:
     V_tanque: float = 15.0      # L de capacidad del tanque sin recarga por unidad ULV (> 0)
     Q_ref: float = 100.0        # L de referencia fija para normalizar Q en f (> 0)
     K_ref: float | None = None  # MXN de referencia fija para normalizar K en f (None ⇒ 10·c_unidad)
+    E_min: float = 0.50         # Meta mínima de riesgo eliminado Ê_min ∈ [0, 1] (50 % por defecto)
     factor_penalizacion: float = 10.0
 
     def __post_init__(self) -> None:
@@ -54,6 +55,8 @@ class ParametrosAptitud:
             raise ValueError("Q_ref debe ser finito y estrictamente positivo.")
         if self.K_ref is not None and (not math.isfinite(self.K_ref) or self.K_ref <= 0.0):
             raise ValueError("K_ref debe ser finito y estrictamente positivo.")
+        if not math.isfinite(self.E_min) or not (0.0 <= self.E_min <= 1.0):
+            raise ValueError("E_min (meta mínima de cobertura) debe ser finito y estar en [0, 1].")
         if (
             not math.isfinite(self.c_unidad)
             or not math.isfinite(self.c_km)
@@ -102,11 +105,89 @@ class EvaluacionObjetivos:
     violacion_K: float
     n_unidades_activas: int
     longitud_total_km: float
+    cumple_meta: bool = False
 
     @property
     def D(self) -> float:
         """Alias de compatibilidad hacia atrás para el desperdicio W."""
         return self.W
+
+
+@dataclass(frozen=True)
+class DiagnosticoPlan:
+    """Resumen operativo del mejor plan frente a las restricciones y la meta Ê_min."""
+
+    estado: str  # "cumple" | "insuficiente" | "infactible"
+    factible: bool
+    cumple_meta: bool
+    mensaje: str
+    costo_minimo_operacion: float
+
+
+def _formatear_mxn(monto: float) -> str:
+    return "$" + f"{round(float(monto)):,}".replace(",", " ")
+
+
+def diagnosticar_plan(
+    evaluacion: EvaluacionObjetivos,
+    params: ParametrosAptitud,
+    longitud_ref_unidad_km: float = 5.0,
+) -> DiagnosticoPlan:
+    """Clasifica el plan en 'cumple', 'insuficiente' o 'infactible' y genera el aviso al usuario."""
+    long_1u = (
+        evaluacion.longitud_total_km / evaluacion.n_unidades_activas
+        if evaluacion.n_unidades_activas > 0 and evaluacion.longitud_total_km > 0.0
+        else float(longitud_ref_unidad_km)
+    )
+    costo_min = calcular_costo(1, long_1u, params)
+    pct_e = round(100.0 * evaluacion.E_hat)
+    pct_meta = round(100.0 * params.E_min)
+
+    if not evaluacion.factible:
+        detalle_q = (
+            f" (requiere {evaluacion.Q:.1f} L > Qmax {params.Q_max:.1f} L)"
+            if evaluacion.violacion_Q > 0.0 and evaluacion.violacion_K == 0.0
+            else ""
+        )
+        msg = (
+            "No es posible operar con estos límites. "
+            f"Mínimo requerido: 1 unidad, {_formatear_mxn(costo_min)}.{detalle_q}"
+        )
+        return DiagnosticoPlan(
+            estado="infactible",
+            factible=False,
+            cumple_meta=False,
+            mensaje=msg,
+            costo_minimo_operacion=costo_min,
+        )
+
+    cumple = bool(evaluacion.E_hat + 1e-12 >= params.E_min)
+    if cumple:
+        n_u = evaluacion.n_unidades_activas
+        unidad_txt = "unidad cubre" if n_u == 1 else "unidades cubren"
+        msg = (
+            f"Plan factible: {n_u} {unidad_txt} {pct_e} % del riesgo "
+            f"con {_formatear_mxn(evaluacion.K)}."
+        )
+        return DiagnosticoPlan(
+            estado="cumple",
+            factible=True,
+            cumple_meta=True,
+            mensaje=msg,
+            costo_minimo_operacion=costo_min,
+        )
+
+    msg = (
+        f"Con {_formatear_mxn(params.B)} solo se cubre {pct_e} % "
+        f"(meta {pct_meta} %). Esta es la mejor ruta posible."
+    )
+    return DiagnosticoPlan(
+        estado="insuficiente",
+        factible=True,
+        cumple_meta=False,
+        mensaje=msg,
+        costo_minimo_operacion=costo_min,
+    )
 
 
 def calcular_riesgo_eliminado(R: np.ndarray, s: np.ndarray) -> float:
@@ -210,6 +291,7 @@ def evaluar_objetivos(
         )
         f = float(np.clip(f, 0.0, 1.0))
 
+    cumple_meta = bool(factible and (E_hat + 1e-12 >= params.E_min))
     return EvaluacionObjetivos(
         E_hat=E_hat,
         Q=Q,
@@ -223,6 +305,7 @@ def evaluar_objetivos(
         violacion_K=v_K,
         n_unidades_activas=n_u,
         longitud_total_km=long_km,
+        cumple_meta=cumple_meta,
     )
 
 

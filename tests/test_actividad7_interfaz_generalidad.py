@@ -36,6 +36,7 @@ def test_parametros_interfaz_conversion_y_renormalizacion():
     assert p_apt.V_tanque == pytest.approx(15.0)
     assert p_apt.Q_max == pytest.approx(25.0)
     assert p_apt.B == pytest.approx(4500.0)
+    assert p_apt.E_min == pytest.approx(0.50)
     p_ag = cfg.a_parametros_ag()
     assert p_ag.semilla == 42
 
@@ -166,3 +167,45 @@ def test_configuracion_deriva_difusion_y_no_cobra_insecticida_en_k():
     assert not hasattr(cfg.a_parametros_aptitud(), "c_L")
     # Capturar D explícito sigue siendo posible para análisis de sensibilidad
     assert ConfiguracionInterfaz(D=1.0).a_parametros_simulador().D == pytest.approx(1.0)
+
+
+def test_interfaz_carga_tuxtla_con_rio_desde_otro_directorio_y_muestra_diagnostico(
+    tmp_path: Path, monkeypatch
+):
+    from PySide6.QtWidgets import QApplication
+    from aedesgen.interfaz.app import VentanaAedesGen
+
+    # Cambiar directorio de trabajo a tmp_path: las rutas a Datos/ deben seguir resolviéndose
+    monkeypatch.chdir(tmp_path)
+    app = QApplication.instance() or QApplication([])
+    ventana = VentanaAedesGen()
+    ventana.combo_ciudad.setCurrentIndex(1)  # Tuxtla Gutiérrez real (Río Sabinal)
+    esc = ventana.cargar_escenario_actual()
+    assert esc.mapa_riesgo.mascara_rio.any()
+    assert float(esc.mapa_riesgo.capa_rio[esc.mapa_riesgo.mascara_rio].mean()) > 0.8
+
+    # Ejecutar con presupuesto insuficiente para 1 unidad -> aviso de infactible
+    ventana.spin_B.setValue(1000.0)
+    ventana.spin_pob.setValue(4)
+    ventana.spin_gen.setValue(1)
+    ventana.ejecutar_optimizacion(directorio_salidas=tmp_path / "out_inf")
+    assert ventana.ultimo_diagnostico is not None
+    assert ventana.ultimo_diagnostico.estado == "infactible"
+    assert "No es posible operar con estos límites" in ventana.lbl_diagnostico.text()
+
+    # Con presupuesto holgado y meta alcanzable (0 %) -> aviso de plan factible que cumple meta
+    ventana.spin_B.setValue(4500.0)
+    ventana.spin_E_min.setValue(0.0)
+    ventana.ejecutar_optimizacion(directorio_salidas=tmp_path / "out_ok")
+    assert ventana.ultimo_diagnostico.estado == "cumple"
+    assert "Plan factible:" in ventana.lbl_diagnostico.text()
+    top3_csv = (tmp_path / "out_ok" / "top3.csv").read_text(encoding="utf-8")
+    assert "cumple_meta" in top3_csv.splitlines()[0]
+
+    # Con meta imposible (99 %) y presupuesto factible -> aviso de insuficiente
+    ventana.spin_E_min.setValue(99.0)
+    ventana.ejecutar_optimizacion()
+    assert ventana.ultimo_diagnostico.estado == "insuficiente"
+    assert "solo se cubre" in ventana.lbl_diagnostico.text()
+    ventana.close()
+    app.processEvents()

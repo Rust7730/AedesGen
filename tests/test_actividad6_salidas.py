@@ -58,6 +58,13 @@ def test_exportaciones_csv_y_ruta_imprimible(tmp_path: Path):
     with csv_top3.open(encoding="utf-8") as fh:
         filas_top = list(csv.reader(fh))
     assert len(filas_top) == 1 + len(res.top3) + 1
+    assert "cumple_meta" in filas_top[0]
+    idx_fact = filas_top[0].index("factible")
+    idx_meta = filas_top[0].index("cumple_meta")
+    for fila in filas_top[1:]:
+        assert fila[idx_meta] in ("0", "1")
+        if fila[idx_fact] == "0":
+            assert fila[idx_meta] == "0"
 
     ruta_txt = tmp_path / "itinerario.txt"
     texto = generar_ruta_imprimible(res.mejor_estrategia, ruta_txt)
