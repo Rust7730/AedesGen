@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Sequence
 
+import math
+
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -55,6 +57,7 @@ def graficar_mapa_rutas(
     estrategia: EstrategiaDecodificada,
     ruta_png: Path,
     titulo: str = "Mapa de riesgo y rutas de fumigación",
+    intervalo_hora_s: float = 900.0,
 ) -> Path:
     """Superpone las rutas activas (con horario) sobre el mapa de riesgo R_c (§13)."""
     rej = escenario.rejilla
@@ -70,21 +73,41 @@ def graficar_mapa_rutas(
             xs, ys = geom.xy
             ax.plot(xs, ys, color="#64748b", lw=0.6, alpha=0.45)
 
-    # Rutas por unidad activa
+    # Rutas por unidad activa (estilo pizarrón): grueso = fumigando, punteado = traslado,
+    # cuadro numerado = punto de salida y etiquetas con la hora de paso cada 15 min.
     for idx, ruta in enumerate(estrategia.rutas_activas):
         color = _COLORES_UNIDADES[idx % len(_COLORES_UNIDADES)]
-        etiqueta = f"U{ruta.unidad_idx + 1} ({formatear_hora_hhmm(ruta.h_inicio)}, {ruta.q_l_km:.1f} L/km)"
-        primero = True
+        etiqueta = (
+            f"Unidad {ruta.unidad_idx + 1}: sale {formatear_hora_hhmm(ruta.h_inicio)}, "
+            f"{ruta.q_l_km:.2f} L/km"
+        )
+        ultima_marca = -math.inf
         for tramo in ruta.tramos:
-            data = escenario.grafo.edges[tramo.u, tramo.v, tramo.key]
-            geom = data.get("geometry")
-            if geom is not None:
-                xs, ys = geom.xy
-                ax.plot(xs, ys, color=color, lw=2.2, label=etiqueta if primero else None)
-                primero = False
-        if primero:
-            n0 = escenario.grafo.nodes[ruta.nodo_inicio]
-            ax.scatter([n0["x"]], [n0["y"]], color=color, s=30, label=etiqueta)
+            geom = escenario.grafo.edges[tramo.u, tramo.v, tramo.key].get("geometry")
+            if geom is None:
+                continue
+            xs, ys = geom.xy
+            if tramo.rocia:
+                ax.plot(xs, ys, color=color, lw=2.6, solid_capstyle="round")
+            else:
+                ax.plot(xs, ys, color=color, lw=1.0, ls=":")
+            if tramo.t_inicio - ultima_marca >= intervalo_hora_s:
+                ax.annotate(
+                    formatear_hora_hhmm(tramo.t_inicio),
+                    (xs[0], ys[0]),
+                    fontsize=6.5,
+                    color=color,
+                    bbox=dict(fc="white", ec=color, lw=0.5, pad=0.8, alpha=0.9),
+                )
+                ultima_marca = tramo.t_inicio
+        n0 = escenario.grafo.nodes[ruta.nodo_inicio]
+        ax.scatter([n0["x"]], [n0["y"]], marker="s", s=90, color=color, edgecolors="black", zorder=5)
+        ax.annotate(str(ruta.unidad_idx + 1), (n0["x"], n0["y"]), color="white", ha="center",
+                    va="center", fontsize=7, fontweight="bold", zorder=6)
+        ax.plot([], [], color=color, lw=2.6, label=etiqueta)
+    if estrategia.rutas_activas:
+        ax.plot([], [], color="black", lw=2.6, label="tramo fumigando")
+        ax.plot([], [], color="black", lw=1.0, ls=":", label="traslado sin fumigar")
 
     ax.set_title(titulo)
     ax.set_xlabel("X (m)")
@@ -141,20 +164,28 @@ def graficar_curvas_concentracion(
     if not sim.historial_C or not sim.tiempos_muestreo:
         raise ValueError("La simulación no contiene historial_C (ejecuta con guardar_historial=True).")
 
-    tiempos_min = [(t - sim.t_ini) / 60.0 for t in sim.tiempos_muestreo]
-    estilos = ["-", "--", ":", "-."]
+    tiempos_h = [t / 3600.0 for t in sim.tiempos_muestreo]
+    estilos = ["-", "-", "-", "--"]
 
     fig, ax = plt.subplots(figsize=(7.2, 3.6))
     for i, (r, c) in enumerate(celdas):
         serie = [float(snap[r, c]) for snap in sim.historial_C]
         lbl = etiquetas[i] if etiquetas and i < len(etiquetas) else f"Celda ({r}, {c})"
-        ax.plot(tiempos_min, serie, ls=estilos[i % len(estilos)], lw=1.7, label=lbl)
+        es_vecina = "vecina" in lbl.lower()
+        ax.plot(tiempos_h, serie, ls="--" if es_vecina else estilos[i % len(estilos)],
+                color="gray" if es_vecina else None, lw=1.7, label=lbl)
 
-    ax.set_xlabel("Tiempo desde inicio (min)")
+    h0 = math.floor(min(tiempos_h) * 2) / 2
+    h1 = max(tiempos_h)
+    marcas = np.arange(h0, h1 + 1e-9, 0.5)
+    ax.set_xticks(marcas)
+    ax.set_xticklabels([formatear_hora_hhmm(m * 3600.0) for m in marcas])
+    ax.set_xlim(h0, h1)
+    ax.set_xlabel("Hora")
     ax.set_ylabel("Concentración superficial C (L/m²)")
-    ax.set_title("Curvas de concentración en celdas seleccionadas")
     ax.grid(alpha=0.25)
-    ax.legend()
+    ax.legend(fontsize=8)
+    ax.set_title("Gráfica por celda: aporte del fumigador y pérdida por difusión")
 
     destino = Path(ruta_png)
     destino.parent.mkdir(parents=True, exist_ok=True)
@@ -163,15 +194,41 @@ def graficar_curvas_concentracion(
     return destino
 
 
-def _seleccionar_celdas_muestra(E: np.ndarray) -> tuple[list[tuple[int, int]], list[str]]:
+def _seleccionar_celdas_muestra(
+    escenario: EscenarioCiudad,
+    estrategia: EstrategiaDecodificada,
+    E: np.ndarray,
+) -> tuple[list[tuple[int, int]], list[str]]:
+    """Celdas de la ruta de la unidad 1 a tres horas distintas, más una vecina (pizarrón).
+
+    Si no hay tramos rociados, recurre a la celda de mayor exposición y sus vecinas.
+    """
     ny, nx = E.shape
-    r0, c0 = np.unravel_index(int(np.argmax(E)), E.shape)
-    celdas = [(int(r0), int(c0))]
-    etiquetas = ["Celda pico en ruta"]
-    for delta, nombre in ((2, "Vecina a 2 celdas"), (4, "Vecina a 4 celdas")):
-        r_vec = min(ny - 1, int(r0) + delta) if int(r0) + delta < ny else max(0, int(r0) - delta)
-        celdas.append((r_vec, int(c0)))
-        etiquetas.append(nombre)
+    rociados = [
+        t for ruta in estrategia.rutas_activas[:1] for t in ruta.tramos
+        if t.rocia and escenario.aristas_celdas.get((t.u, t.v, t.key))
+    ]
+    celdas: list[tuple[int, int]] = []
+    etiquetas: list[str] = []
+    if rociados:
+        for idx in np.linspace(0, len(rociados) - 1, min(3, len(rociados))).astype(int):
+            tramo = rociados[int(idx)]
+            lista = escenario.aristas_celdas[(tramo.u, tramo.v, tramo.key)]
+            r, c, _ = lista[len(lista) // 2]
+            if (r, c) not in celdas:
+                celdas.append((r, c))
+                etiquetas.append(f"Celda de la ruta 1 (pasa {formatear_hora_hhmm(tramo.t_inicio)})")
+        r0, c0 = celdas[len(celdas) // 2]
+    else:
+        r0, c0 = (int(v) for v in np.unravel_index(int(np.argmax(E)), E.shape))
+        celdas.append((r0, c0))
+        etiquetas.append("Celda de mayor exposición")
+    for dr, dc in ((2, 0), (-2, 0), (0, 2), (0, -2)):
+        rv, cv = r0 + dr, c0 + dc
+        if 0 <= rv < ny and 0 <= cv < nx and (rv, cv) not in celdas:
+            celdas.append((rv, cv))
+            etiquetas.append("Vecina a 2 celdas (llega por difusión)")
+            break
     return celdas, etiquetas
 
 
@@ -186,7 +243,7 @@ def generar_salidas_top3(
     generados: dict[str, list[Path]] = {"rutas": [], "exposicion": [], "curvas": []}
 
     for idx, (_, ev, est, sim) in enumerate(resultado.top3, start=1):
-        celdas, etiquetas = _seleccionar_celdas_muestra(sim.E)
+        celdas, etiquetas = _seleccionar_celdas_muestra(escenario, est, sim.E)
         generados["rutas"].append(
             graficar_mapa_rutas(
                 escenario,
