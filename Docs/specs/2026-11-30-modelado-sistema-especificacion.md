@@ -210,3 +210,24 @@ $D$ se calcula de la etiqueta; puede capturarse a mano solo para análisis de se
 Población 40, 40 generaciones (1 600 evaluaciones): el AG activa 2 de 4 unidades, ambas salen
 ≈ 18:00 cerca de los focos, fumigan solo calles de riesgo y se trasladan entre focos.
 $f = 0.198$ contra 0.174 de búsqueda aleatoria con el mismo presupuesto y 0.0003 del barrido sistemático.
+
+### 10.6 Sin doble dosis y top 3 de planes distintos (revisión del 2026-12-03)
+
+- **Una calle se fumiga una sola vez por jornada.** Si una unidad (u otra) vuelve a pasar por
+  una calle ya rociada, ese tramo es traslado: cuenta kilómetros y tiempo, no insecticida.
+- **Top 3 diverso.** Entre todo lo evaluado en la corrida, un plan entra al top 3 si, contra cada
+  plan ya elegido, usa otro número de unidades o comparte a lo más el 50 % de las calles fumigadas
+  (similitud de Jaccard). Si no existen 3 planes así, se completa con los siguientes mejores y la
+  interfaz lo avisa.
+
+### 10.7 Interfaz gráfica
+
+- Vista principal: **simulación de la jornada**. Cada unidad aparece como un vehículo numerado
+  que recorre sus calles a la hora simulada (estela gruesa = fumigando, punteada = traslado),
+  emite humo al fumigar y la nube de insecticida $C_c^t$ se dibuja como humo gris sobre el mapa
+  de riesgo y el río. Reloj, estado y tanque restante de cada unidad; reproducción con
+  velocidad × 30 a × 240 y selector entre los planes del top 3.
+- Aviso de diagnóstico (cumple / insuficiente / infactible) y tarjetas de indicadores.
+- El AG corre en segundo plano con barra de avance y botón para detenerlo.
+- Pesos del mapa de riesgo sin capa en la zona (p. ej. agua y población en Tuxtla) se desactivan.
+- La resolución por defecto de la interfaz es la del modelo ($\Delta x = 25$ m, $\Delta t = 10$ s).
