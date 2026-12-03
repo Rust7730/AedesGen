@@ -29,6 +29,9 @@ from PySide6.QtGui import (
     QPolygonF,
     QTransform,
 )
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+from matplotlib.figure import Figure
+from matplotlib.ticker import FuncFormatter
 from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
@@ -36,6 +39,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSlider,
+    QSplitter,
     QVBoxLayout,
     QWidget,
 )
@@ -48,6 +52,8 @@ from aedesgen.decodificador.rutas import (
 )
 from aedesgen.simulador.concentracion import ParametrosSimulador, simular_concentracion
 
+COLORES_CELDAS = ["#111827", "#dc2626", "#0891b2"]
+MAX_CELDAS = 3
 COLORES_UNIDADES = ["#2563eb", "#7c3aed", "#0d9488", "#db2777", "#ea580c", "#4b5563", "#65a30d", "#0891b2"]
 
 
@@ -130,6 +136,77 @@ class DatosAnimacion:
     t_fin: float
     v_tanque: float
     titulo: str = ""
+    # Para la gráfica por celda (balance exacto del esquema explícito, paso a paso)
+    t_sim_ini: float = 0.0
+    dt: float = 10.0
+    r: float = 0.0
+    decaimiento: float = 1.0
+    frontera: str = "abierta"
+    aportes: dict = field(default_factory=dict)
+    E: np.ndarray | None = None
+    s: np.ndarray | None = None
+    # Pasadas fumigando por celda: {(fila, col): [(t_inicio, n.º de unidad, color), ...]}
+    pasadas: dict = field(default_factory=dict)
+    _pila: np.ndarray | None = None
+
+    @property
+    def pila(self) -> np.ndarray:
+        """Concentración en todos los pasos, forma (n_pasos, ny, nx)."""
+        if self._pila is None:
+            self._pila = np.stack(self.cuadros) if self.cuadros else np.zeros((0, 1, 1))
+        return self._pila
+
+
+@dataclass
+class BalanceCelda:
+    """Serie temporal de una celda y su balance: C(t+1) = C(t) + aporte + difusión + degradación."""
+
+    fila: int
+    col: int
+    tiempos: np.ndarray
+    C: np.ndarray
+    aporte: np.ndarray          # A_c^t depositado por el fumigador en cada paso
+    difusion: np.ndarray        # r·(ΣN4 − 4C)·e^{−λΔt}: entra (+) o sale (−) hacia las vecinas
+    degradacion: np.ndarray     # −(C + r·lap)·(1 − e^{−λΔt}) sin la parte difusiva: −C·(1 − e^{−λΔt})
+    riesgo: float
+    exposicion: float
+    mortalidad: float
+    pasadas: list
+
+
+def balance_celda(datos: DatosAnimacion, fila: int, col: int) -> BalanceCelda:
+    """Descompone la concentración de una celda en aporte, difusión y degradación.
+
+    Reproduce el paso explícito del simulador
+    ``C⁺ = (C + r·lap)·e^{−λΔt} + A = C + A + r·lap·e^{−λΔt} − C·(1 − e^{−λΔt})``,
+    así que en cada paso ``C⁺ − C = aporte + difusión + degradación`` de forma exacta.
+    """
+    H = datos.pila
+    n = H.shape[0]
+    previo = np.concatenate([np.zeros((1,) + H.shape[1:]), H[:-1]], axis=0)
+    ny, nx = H.shape[1:]
+    c0 = previo[:, fila, col]
+
+    def vecina(df: int, dc: int) -> np.ndarray:
+        f2, c2 = fila + df, col + dc
+        if 0 <= f2 < ny and 0 <= c2 < nx:
+            return previo[:, f2, c2]
+        return np.zeros(n) if datos.frontera == "abierta" else c0
+
+    lap = vecina(-1, 0) + vecina(1, 0) + vecina(0, -1) + vecina(0, 1) - 4.0 * c0
+    difusion = datos.r * lap * datos.decaimiento
+    degradacion = -c0 * (1.0 - datos.decaimiento)
+    aporte = np.array([
+        float(datos.aportes[k][fila, col]) if k in datos.aportes else 0.0 for k in range(n)
+    ])
+    E = float(datos.E[fila, col]) if datos.E is not None else 0.0
+    s = float(datos.s[fila, col]) if datos.s is not None else 1.0
+    return BalanceCelda(
+        fila=fila, col=col, tiempos=np.asarray(datos.tiempos, dtype=float), C=H[:, fila, col].copy(),
+        aporte=aporte, difusion=difusion, degradacion=degradacion,
+        riesgo=float(datos.escenario.mapa_riesgo.R[fila, col]),
+        exposicion=E, mortalidad=1.0 - s, pasadas=list(datos.pasadas.get((fila, col), [])),
+    )
 
 
 def construir_datos_animacion(
@@ -138,7 +215,7 @@ def construir_datos_animacion(
     limites: LimitesCromosoma,
     params_sim: ParametrosSimulador,
     v_tanque: float,
-    paso_cuadro_s: float = 20.0,
+    paso_cuadro_s: float | None = None,
     titulo: str = "",
 ) -> DatosAnimacion:
     """Simula el plan guardando cuadros cada ``paso_cuadro_s`` y arma las rutas animables."""
@@ -156,10 +233,11 @@ def construir_datos_animacion(
         t_ini=t_ini,
         t_fin=limites.h_fin,
         guardar_historial=True,
-        paso_muestreo_s=paso_cuadro_s,
+        paso_muestreo_s=paso_cuadro_s if paso_cuadro_s is not None else params_sim.dt,
     )
     G = escenario.grafo
     unidades: list[UnidadAnimada] = []
+    pasadas: dict = {}
     for idx, ruta in enumerate(estrategia.rutas_activas):
         n0 = G.nodes[ruta.nodo_inicio]
         u = UnidadAnimada(
@@ -184,7 +262,20 @@ def construir_datos_animacion(
             if math.hypot(xs[0] - nu["x"], ys[0] - nu["y"]) > math.hypot(xs[-1] - nu["x"], ys[-1] - nu["y"]):
                 xs, ys = xs[::-1], ys[::-1]
             u.tramos.append(TramoAnimado(t.t_inicio, t.t_fin, xs, ys, t.rocia, t.litros_depositados))
+            if t.rocia:
+                for f_c, c_c, _ in escenario.aristas_celdas.get((t.u, t.v, t.key), []):
+                    pasadas.setdefault((int(f_c), int(c_c)), []).append((t.t_inicio, u.numero, u.color))
         unidades.append(u)
+
+    # Una celda la cruzan varios tramos seguidos de la misma pasada: se cuentan como una sola
+    for clave, lista in pasadas.items():
+        lista.sort()
+        unidas = []
+        for t_p, num, col_u in lista:
+            if unidas and unidas[-1][1] == num and t_p - unidas[-1][0] < 120.0:
+                continue
+            unidas.append((t_p, num, col_u))
+        pasadas[clave] = unidas
 
     vmax = max((float(np.max(c)) for c in sim.historial_C), default=0.0)
     t_primero = min((u.h_inicio for u in unidades), default=limites.h_ini)
@@ -198,6 +289,15 @@ def construir_datos_animacion(
         t_fin=sim.tiempos_muestreo[-1] if sim.tiempos_muestreo else limites.h_fin,
         v_tanque=v_tanque,
         titulo=titulo,
+        t_sim_ini=t_ini,
+        dt=params_sim.dt,
+        r=params_sim.r,
+        decaimiento=math.exp(-params_sim.lam * params_sim.dt),
+        frontera=params_sim.frontera,
+        aportes=aportes,
+        E=sim.E,
+        s=sim.s,
+        pasadas=pasadas,
     )
 
 
@@ -232,8 +332,12 @@ def _imagen_humo(C: np.ndarray, vmax: float) -> QImage:
 class LienzoSimulacion(QWidget):
     """Dibuja un cuadro de la jornada a la hora ``t``."""
 
+    celda_clic = Signal(int, int, bool)  # fila, columna, añadir a la comparación (Ctrl)
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setCursor(Qt.CursorShape.CrossCursor)
+        self.celdas_marcadas: list[tuple[int, int]] = []
         self.setMinimumSize(520, 420)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.datos: DatosAnimacion | None = None
@@ -270,6 +374,29 @@ class LienzoSimulacion(QWidget):
     def fijar_tiempo(self, t: float) -> None:
         self.t = t
         self.update()
+
+    def marcar_celdas(self, celdas: list[tuple[int, int]]) -> None:
+        self.celdas_marcadas = list(celdas)
+        self.update()
+
+    def celda_en(self, px: float, py: float) -> tuple[int, int] | None:
+        """Celda (fila, col) bajo un punto de la pantalla, o None si cae fuera del mapa."""
+        if self.datos is None:
+            return None
+        tr, _ = self._transformacion()
+        inv, ok = tr.inverted()
+        if not ok:
+            return None
+        p = inv.map(QPointF(px, py))
+        return self.datos.escenario.rejilla.coord_a_celda(p.x(), p.y())
+
+    def mousePressEvent(self, evento) -> None:  # noqa: N802 (API de Qt)
+        if evento.button() != Qt.MouseButton.LeftButton:
+            return
+        celda = self.celda_en(evento.position().x(), evento.position().y())
+        if celda is not None:
+            anadir = bool(evento.modifiers() & Qt.KeyboardModifier.ControlModifier)
+            self.celda_clic.emit(celda[0], celda[1], anadir)
 
     # -- transformaciones -----------------------------------------------------------------
     def _transformacion(self) -> tuple[QTransform, float]:
@@ -344,8 +471,28 @@ class LienzoSimulacion(QWidget):
             pos = tr.map(QPointF(x, y))
             self._dibujar_vehiculo(p, pos, -ang, u, fumigando, esc)
 
+        self._dibujar_celdas_marcadas(p, tr)
         self._dibujar_panel(p, estados)
         p.end()
+
+    def _dibujar_celdas_marcadas(self, p: QPainter, tr: QTransform) -> None:
+        rej = self.datos.escenario.rejilla
+        for k, (f, c) in enumerate(self.celdas_marcadas):
+            x0 = rej.xmin + c * rej.dx
+            y1 = rej.ymax - f * rej.dx
+            caja = tr.mapRect(QRectF(x0, y1 - rej.dx, rej.dx, rej.dx))
+            color = QColor(COLORES_CELDAS[k % len(COLORES_CELDAS)])
+            p.setPen(QPen(QColor("#ffffff"), 4.0))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(caja)
+            p.setPen(QPen(color, 2.2))
+            p.drawRect(caja)
+            p.setPen(color)
+            f_txt = p.font()
+            f_txt.setBold(True)
+            f_txt.setPointSize(9)
+            p.setFont(f_txt)
+            p.drawText(QPointF(caja.right() + 4, caja.top() - 2), f"C{k + 1}")
 
     def _dibujar_estela(self, p: QPainter, tr: QTransform, u: UnidadAnimada) -> None:
         color = QColor(u.color)
@@ -463,6 +610,143 @@ class LienzoSimulacion(QWidget):
         p.drawText(QPointF(x + 28, yc + 4), "traslado")
 
 
+class PanelCelda(QWidget):
+    """Gráfica de la celda elegida: concentración en el tiempo y balance aporte/difusión/degradación."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setMinimumWidth(360)
+        self.balances: list[BalanceCelda] = []
+        self.lbl_titulo = QLabel("Gráfica por celda")
+        self.lbl_titulo.setStyleSheet("font-weight: 700; font-size: 11pt;")
+        self.lbl_ayuda = QLabel(
+            "Haz clic en una celda del mapa para ver cuánto insecticida le llegó, de dónde "
+            "(fumigador o difusión) y cuánto se perdió. Ctrl + clic agrega hasta 3 celdas para compararlas."
+        )
+        self.lbl_ayuda.setWordWrap(True)
+        self.lbl_ayuda.setStyleSheet("color: #64748b; font-size: 9pt;")
+        self.figura = Figure(figsize=(4.2, 5.2), dpi=96)
+        self.figura.patch.set_facecolor("#ffffff")
+        self.lienzo_mpl = FigureCanvasQTAgg(self.figura)
+        self.ax_c, self.ax_b = self.figura.subplots(2, 1, sharex=True)
+        self.figura.subplots_adjust(left=0.17, right=0.97, top=0.93, bottom=0.09, hspace=0.32)
+        self.lbl_info = QLabel(" ")
+        self.lbl_info.setWordWrap(True)
+        self.lbl_info.setTextFormat(Qt.TextFormat.RichText)
+        self.btn_limpiar = QPushButton("Quitar selección")
+        self.btn_limpiar.setEnabled(False)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(8, 4, 4, 4)
+        lay.addWidget(self.lbl_titulo)
+        lay.addWidget(self.lbl_ayuda)
+        lay.addWidget(self.lienzo_mpl, stretch=1)
+        lay.addWidget(self.lbl_info)
+        lay.addWidget(self.btn_limpiar)
+        self._linea_t: list = []
+        self._t_pendiente: float | None = None
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(200)
+        self._timer.timeout.connect(self._aplicar_tiempo)
+        self._dibujar_vacio()
+
+    @staticmethod
+    def _formato_hora(ax) -> None:
+        ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _p: formatear_hora(v)))
+
+    def _dibujar_vacio(self) -> None:
+        for ax in (self.ax_c, self.ax_b):
+            ax.clear()
+            ax.set_facecolor("#f8fafc")
+            ax.tick_params(labelsize=8)
+        self.ax_c.set_title("Concentración en la celda", fontsize=9)
+        self.ax_b.set_title("Balance acumulado", fontsize=9)
+        self._linea_t = []
+        self.lienzo_mpl.draw_idle()
+
+    def mostrar(self, balances: list[BalanceCelda], t: float) -> None:
+        self.balances = balances
+        self.btn_limpiar.setEnabled(bool(balances))
+        if not balances:
+            self.lbl_titulo.setText("Gráfica por celda")
+            self.lbl_info.setText(" ")
+            self._dibujar_vacio()
+            return
+        b0 = balances[0]
+        self.lbl_titulo.setText(
+            f"Celda fila {b0.fila}, columna {b0.col}" + (f"  (+{len(balances) - 1} en comparación)" if len(balances) > 1 else "")
+        )
+        escala = 1000.0  # L/m² → mL/m²
+        ax = self.ax_c
+        ax.clear()
+        ax.set_facecolor("#f8fafc")
+        for k, b in enumerate(balances):
+            color = COLORES_CELDAS[k % len(COLORES_CELDAS)]
+            ax.plot(b.tiempos, b.C * escala, color=color, lw=1.6, label=f"C{k + 1} ({b.fila},{b.col})")
+            for t_p, num, col_u in b.pasadas:
+                ax.axvline(t_p, color=col_u, lw=0.8, ls=":", alpha=0.8)
+                ax.annotate(f"U{num}", (t_p, 1.0), xycoords=("data", "axes fraction"), fontsize=7,
+                            color=col_u, ha="center", va="bottom")
+        ax.set_ylabel("mL/m²", fontsize=8)
+        ax.set_title("Concentración · punteado = pasa una unidad fumigando", fontsize=8.5, pad=12)
+        ax.grid(alpha=0.25)
+        ax.tick_params(labelsize=8)
+        if len(balances) > 1:
+            ax.legend(fontsize=7, loc="upper right")
+
+        axb = self.ax_b
+        axb.clear()
+        axb.set_facecolor("#f8fafc")
+        aporte = np.cumsum(b0.aporte) * escala
+        difusion = np.cumsum(b0.difusion) * escala
+        degradacion = np.cumsum(b0.degradacion) * escala
+        axb.fill_between(b0.tiempos, 0, aporte, color="#16a34a", alpha=0.25, step="pre")
+        axb.plot(b0.tiempos, aporte, color="#16a34a", lw=1.5, label="aporte del fumigador")
+        axb.plot(b0.tiempos, difusion, color="#2563eb", lw=1.5, label="difusión neta (+ entra / − sale)")
+        axb.plot(b0.tiempos, degradacion, color="#dc2626", lw=1.5, label="degradación")
+        axb.plot(b0.tiempos, b0.C * escala, color="#111827", lw=1.2, ls="--", label="= queda en la celda")
+        axb.axhline(0, color="#94a3b8", lw=0.8)
+        axb.set_ylabel("mL/m² acumulado", fontsize=8)
+        axb.set_title("Balance acumulado de C1", fontsize=8.5)
+        axb.legend(fontsize=7, loc="upper right", framealpha=0.9)
+        axb.grid(alpha=0.25)
+        axb.tick_params(labelsize=8)
+        self._formato_hora(axb)
+        self._formato_hora(ax)
+        self._linea_t = [a.axvline(t, color="#0f766e", lw=1.2) for a in (ax, axb)]
+        self.lienzo_mpl.draw_idle()
+
+        total_aporte = float(b0.aporte.sum())
+        llego_dif = float(np.clip(b0.difusion, 0, None).sum())
+        if total_aporte > 0.0:
+            origen = "recibió producto directo del fumigador"
+        elif llego_dif > 0.0:
+            origen = "no la fumigaron: el insecticida le llegó solo por difusión desde calles vecinas"
+        else:
+            origen = "no le llegó insecticida"
+        pasadas = ", ".join(f"U{n} {formatear_hora(t_p)}" for t_p, n, _ in b0.pasadas) or "ninguna"
+        self.lbl_info.setText(
+            f"<b>Riesgo R</b> {b0.riesgo:.2f} &nbsp;·&nbsp; <b>Mortalidad estimada</b> "
+            f"{100 * b0.mortalidad:.0f} % &nbsp;·&nbsp; <b>Exposición</b> {b0.exposicion * 1000:.2f} mL·s/m²<br>"
+            f"<b>Pasadas fumigando:</b> {pasadas}<br>"
+            f"<span style='color:#475569'>Esta celda {origen}.</span>"
+        )
+
+    def fijar_tiempo(self, t: float) -> None:
+        if not self._linea_t:
+            return
+        self._t_pendiente = t
+        if not self._timer.isActive():
+            self._timer.start()
+
+    def _aplicar_tiempo(self) -> None:
+        if self._t_pendiente is None or not self._linea_t:
+            return
+        for linea in self._linea_t:
+            linea.set_xdata([self._t_pendiente, self._t_pendiente])
+        self.lienzo_mpl.draw_idle()
+
+
 class VistaSimulacion(QWidget):
     """Lienzo + controles de reproducción (play, barra de tiempo, velocidad y plan)."""
 
@@ -502,9 +786,20 @@ class VistaSimulacion(QWidget):
         barra.addWidget(QLabel("Plan"))
         barra.addWidget(self.combo_plan)
 
+        self.panel_celda = PanelCelda()
+        self.panel_celda.btn_limpiar.clicked.connect(lambda _c=False: self.limpiar_celdas())
+        self.lienzo.celda_clic.connect(self.seleccionar_celda)
+        self.celdas: list[tuple[int, int]] = []
+
+        divisor = QSplitter(Qt.Orientation.Horizontal)
+        divisor.addWidget(self.lienzo)
+        divisor.addWidget(self.panel_celda)
+        divisor.setStretchFactor(0, 3)
+        divisor.setStretchFactor(1, 2)
+
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(self.lienzo, stretch=1)
+        lay.addWidget(divisor, stretch=1)
         lay.addLayout(barra)
 
         self._timer = QTimer(self)
@@ -519,8 +814,35 @@ class VistaSimulacion(QWidget):
         self.combo_plan.addItems(nombres)
         self.combo_plan.blockSignals(False)
 
+    def seleccionar_celda(self, fila: int, col: int, anadir: bool = False) -> None:
+        """Clic: muestra la celda. Ctrl + clic: la agrega a la comparación (máx. 3)."""
+        celda = (fila, col)
+        if anadir and self.celdas:
+            if celda in self.celdas:
+                self.celdas.remove(celda)
+            else:
+                self.celdas = (self.celdas + [celda])[-MAX_CELDAS:]
+        else:
+            self.celdas = [celda]
+        self._refrescar_celdas()
+
+    def limpiar_celdas(self) -> None:
+        self.celdas = []
+        self._refrescar_celdas()
+
+    def _refrescar_celdas(self) -> None:
+        self.lienzo.marcar_celdas(self.celdas)
+        d = self.lienzo.datos
+        if d is None:
+            return
+        balances = [balance_celda(d, f, c) for f, c in self.celdas]
+        self.panel_celda.mostrar(balances, self.lienzo.t)
+
     def cargar(self, datos: DatosAnimacion, reproducir: bool = True) -> None:
         self.lienzo.cargar(datos)
+        ny, nx = datos.escenario.rejilla.shape
+        self.celdas = [(f, c) for f, c in self.celdas if f < ny and c < nx]
+        self._refrescar_celdas()
         self.btn_play.setEnabled(True)
         self.slider.setEnabled(True)
         self._sincronizar_slider()
@@ -551,6 +873,7 @@ class VistaSimulacion(QWidget):
             t = d.t_fin
             self.pausar()
         self.lienzo.fijar_tiempo(t)
+        self.panel_celda.fijar_tiempo(t)
         self._sincronizar_slider()
 
     def _sincronizar_slider(self) -> None:
@@ -568,4 +891,5 @@ class VistaSimulacion(QWidget):
             return
         d = self.lienzo.datos
         self.lienzo.fijar_tiempo(d.t_ini + valor / 1000.0 * (d.t_fin - d.t_ini))
+        self.panel_celda.fijar_tiempo(self.lienzo.t)
         self.lbl_hora.setText(formatear_hora(self.lienzo.t))

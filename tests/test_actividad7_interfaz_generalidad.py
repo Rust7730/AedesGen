@@ -8,6 +8,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import geopandas as gpd
+import numpy as np
 import pytest
 from shapely.geometry import box
 
@@ -245,3 +246,58 @@ def test_interfaz_desactiva_pesos_sin_capa_y_permite_detener(tmp_path: Path):
     assert ventana.vista_sim.combo_plan.count() >= 1
     ventana.close()
     app.processEvents()
+
+
+def test_grafica_por_celda_cierra_el_balance_y_responde_al_clic():
+    from PySide6.QtCore import QPointF
+    from PySide6.QtWidgets import QApplication
+    from aedesgen.ag import ParametrosAG, ejecutar_ag
+    from aedesgen.datos import construir_colonia_prueba_sintetica
+    from aedesgen.interfaz.vista_simulacion import (
+        VistaSimulacion,
+        balance_celda,
+        construir_datos_animacion,
+    )
+
+    app = QApplication.instance() or QApplication([])
+    cfg = ConfiguracionInterfaz()
+    esc = construir_colonia_prueba_sintetica(dx=cfg.dx)
+    lim = cfg.a_limites_cromosoma(esc.rejilla)
+    ps, pa = cfg.a_parametros_simulador(), cfg.a_parametros_aptitud()
+    res = ejecutar_ag(esc, lim, ps, pa, ParametrosAG(poblacion=6, max_generaciones=2, paciencia_paro=2))
+    datos = construir_datos_animacion(esc, res.mejor_estrategia, lim, ps, pa.V_tanque)
+
+    # Celda fumigada: C(t+1) − C(t) = aporte + difusión + degradación en cada paso
+    celda = max(datos.pasadas, key=lambda c: len(datos.pasadas[c]))
+    b = balance_celda(datos, *celda)
+    previo = np.concatenate([[0.0], b.C[:-1]])
+    assert np.allclose(previo + b.aporte + b.difusion + b.degradacion, b.C, atol=1e-15)
+    assert b.aporte.sum() > 0.0 and b.pasadas
+    # La exposición y la mortalidad son las del simulador
+    assert b.exposicion == pytest.approx(float(res.mejor_sim.E[celda]))
+    assert b.mortalidad == pytest.approx(1.0 - float(res.mejor_sim.s[celda]))
+
+    vista = VistaSimulacion()
+    vista.resize(1100, 700)
+    vista.show()
+    vista.cargar(datos, reproducir=False)
+    app.processEvents()
+    tr, _ = vista.lienzo._transformacion()
+    rej = esc.rejilla
+    x = rej.xmin + (celda[1] + 0.5) * rej.dx
+    y = rej.ymax - (celda[0] + 0.5) * rej.dx
+    pt = tr.map(QPointF(x, y))
+    assert vista.lienzo.celda_en(pt.x(), pt.y()) == celda
+
+    vista.seleccionar_celda(*celda)
+    vista.seleccionar_celda(0, 0, anadir=True)
+    vista.seleccionar_celda(1, 1, anadir=True)
+    vista.seleccionar_celda(2, 2, anadir=True)  # máximo 3: sale la más antigua
+    assert vista.celdas == [(0, 0), (1, 1), (2, 2)]
+    assert len(vista.panel_celda.balances) == 3
+    vista.seleccionar_celda(*celda)  # clic normal: reemplaza la selección
+    assert vista.celdas == [celda]
+    assert "Mortalidad estimada" in vista.panel_celda.lbl_info.text()
+    vista.limpiar_celdas()
+    assert vista.panel_celda.balances == []
+    vista.close()
