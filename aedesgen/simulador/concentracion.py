@@ -122,9 +122,29 @@ ETIQUETA_SUPUESTA = ETIQUETA_OFICIAL
 KAPPA_ETIQUETA_SUPUESTA = KAPPA_ETIQUETA_OFICIAL
 
 
+def factor_actividad_crepuscular(
+    t_s: float,
+    t_pico_s: float = 18.25 * 3600.0,
+    sigma_s: float = 1800.0,
+    alpha_min: float = 0.25,
+) -> float:
+    """Factor de actividad crepuscular de Aedes aegypti α(t) ∈ [alpha_min, 1.0] (NOM-032-SSA2-2014).
+
+    Modela el pico de actividad de vuelo al atardecer (~18:15 h) recomendado para nebulización
+    espacial ULV, de modo que la hora de salida h_k sea una decisión operativa real y no solo
+    duración del recorrido.
+    """
+    z = (float(t_s) - float(t_pico_s)) / float(sigma_s)
+    return float(alpha_min + (1.0 - alpha_min) * math.exp(-0.5 * z * z))
+
+
 @dataclass(frozen=True)
 class ParametrosSimulador:
-    """Parámetros físicos y numéricos del simulador (§7 y §8)."""
+    """Parámetros físicos y numéricos del simulador (§7 y §8).
+
+    Supuesto declarado: ``C_c^t`` representa una **concentración equivalente depositada**
+    (modelo de difusión superficial 2D en L/m², no un modelo CFD de gotas suspendidas en el aire).
+    """
 
     dx: float = 25.0
     # D por defecto coherente con la franja de la etiqueta (≈ 0.38 m²/s)
@@ -135,6 +155,10 @@ class ParametrosSimulador:
     # κ por defecto calibrada con la etiqueta oficial Aqua K-Othrine EW 20 (≈ 54.37 m²/(L·s)).
     kappa: float = KAPPA_ETIQUETA_OFICIAL
     frontera: str = "abierta"
+    usar_actividad_crepuscular: bool = False
+    t_pico_actividad_s: float = 18.25 * 3600.0  # 18:15 h (atardecer, NOM-032-SSA2-2014)
+    sigma_actividad_s: float = 1800.0           # ±30 min
+    alpha_actividad_min: float = 0.25
 
     def __post_init__(self) -> None:
         if self.dx <= 0.0:
@@ -302,8 +326,19 @@ def simular_concentracion(
             A=A,
             frontera=params.frontera,
         )
-        E += C * params.dt
-        E_fuga += fuga_borde * params.dt
+        t_actual = t_ini + (paso + 0.5) * params.dt
+        alpha_t = (
+            factor_actividad_crepuscular(
+                t_actual,
+                t_pico_s=params.t_pico_actividad_s,
+                sigma_s=params.sigma_actividad_s,
+                alpha_min=params.alpha_actividad_min,
+            )
+            if params.usar_actividad_crepuscular
+            else 1.0
+        )
+        E += (alpha_t * C) * params.dt
+        E_fuga += (alpha_t * fuga_borde) * params.dt
         if guardar_historial and (paso % cada_n == 0 or paso == n_pasos - 1):
             tiempos_muestreo.append(t_ini + (paso + 1) * params.dt)
             historial_C.append(C.copy())

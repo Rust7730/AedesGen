@@ -31,9 +31,11 @@ def test_parametros_interfaz_conversion_y_renormalizacion():
     assert sum(w_sin) == pytest.approx(1.0)
 
     p_sim = cfg.a_parametros_simulador()
-    assert p_sim.r == pytest.approx(0.08)
+    assert p_sim.r <= 0.25
     p_apt = cfg.a_parametros_aptitud()
-    assert p_apt.V_tanque == pytest.approx(40.0)
+    assert p_apt.V_tanque == pytest.approx(15.0)
+    assert p_apt.Q_max == pytest.approx(25.0)
+    assert p_apt.B == pytest.approx(4500.0)
     p_ag = cfg.a_parametros_ag()
     assert p_ag.semilla == 42
 

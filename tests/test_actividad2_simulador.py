@@ -230,3 +230,26 @@ def test_difusion_derivada_de_la_franja_es_estable_y_cubre_media_franja():
     assert ParametrosSimulador().D == pytest.approx(D)
     with pytest.raises(ValueError):
         difusion_desde_franja(0.0, lam)
+
+
+@pytest.mark.kg("horizonte_simulacion", "exposicion_e")
+def test_perfil_actividad_crepuscular_hace_relevante_la_hora():
+    """Con perfil crepuscular (NOM-032), fumigar cerca de las 18:15 produce más exposición que a las 17:00."""
+    from aedesgen.simulador import factor_actividad_crepuscular
+
+    assert factor_actividad_crepuscular(18.25 * 3600.0) == pytest.approx(1.0)
+    assert factor_actividad_crepuscular(17.0 * 3600.0) < 0.5
+
+    params = ParametrosSimulador(
+        dx=25.0, dt=10.0, t_cola=600.0, usar_actividad_crepuscular=True
+    )
+    A = np.zeros((5, 5), dtype=float)
+    A[2, 2] = 1e-4
+
+    res_temprano = simular_concentracion(
+        (5, 5), {0: A}, params, t_ini=17.0 * 3600.0, t_fin=17.0 * 3600.0 + 300.0
+    )
+    res_pico = simular_concentracion(
+        (5, 5), {0: A}, params, t_ini=18.15 * 3600.0, t_fin=18.15 * 3600.0 + 300.0
+    )
+    assert float(res_pico.E.sum()) > 1.5 * float(res_temprano.E.sum())

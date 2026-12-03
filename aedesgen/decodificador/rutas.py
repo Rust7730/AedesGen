@@ -53,6 +53,7 @@ class LimitesCromosoma:
     n: int = 2000  # tope de seguridad de tramos por ruta (la ruta termina por horario)
     h_ini: float = 17 * 3600.0
     h_fin: float = 19 * 3600.0
+    duracion_max_ruta_s: float | None = None  # p. ej. 1200 s (20 min) para desacoplar h_k de la duración
     # Rango de dosis derivado de la etiqueta (EtiquetaInsecticida.q_min / q_max)
     q_min: float = ETIQUETA_SUPUESTA.q_min
     q_max: float = ETIQUETA_SUPUESTA.q_max
@@ -351,8 +352,13 @@ def decodificar_cromosoma(
             longitud_km = float(data.get("length_km", longitud_m / 1000.0))
             dt_tramo = longitud_m / limites.v_ms
 
-            # Corte estricto de horario (§6): si supera h_fin no se inicia el tramo
-            if t_actual + dt_tramo > limites.h_fin + 1e-9:
+            # Corte estricto de horario (§6) y duración máxima de recorrido por unidad
+            t_limite = (
+                min(limites.h_fin, hk + limites.duracion_max_ruta_s)
+                if limites.duracion_max_ruta_s is not None
+                else limites.h_fin
+            )
+            if t_actual + dt_tramo > t_limite + 1e-9:
                 break
 
             riesgo_e = float(riesgos.get(arista, 0.0))

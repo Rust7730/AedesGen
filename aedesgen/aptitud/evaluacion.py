@@ -28,9 +28,9 @@ class ParametrosAptitud:
 
     c_unidad: float = 1500.0   # MXN por unidad desplegada
     c_km: float = 15.0         # MXN por kilómetro recorrido
-    Q_max: float = 100.0       # L máximos de mezcla ULV permitidos en la jornada (> 0)
-    B: float = 15000.0         # MXN de presupuesto máximo (> 0)
-    V_tanque: float = 40.0     # L de capacidad del tanque de mezcla por unidad ULV (> 0)
+    Q_max: float = 25.0        # L máximos de mezcla ULV asignados a la colonia (> 0)
+    B: float = 4500.0          # MXN de presupuesto operativo asignado a la colonia (> 0)
+    V_tanque: float = 15.0     # L de capacidad del tanque sin recarga por unidad ULV (> 0)
     factor_penalizacion: float = 10.0
 
     def __post_init__(self) -> None:

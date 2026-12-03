@@ -13,13 +13,17 @@ from aedesgen.simulador.concentracion import (
     calibrar_kappa,
     deposito_a_aporte,
     difusion_desde_franja,
+    factor_actividad_crepuscular,
     paso_difusion,
     simular_concentracion,
 )
 
 __all__ = [
     "D_ETIQUETA_OFICIAL",
+    "ETIQUETA_OFICIAL",
+    "KAPPA_ETIQUETA_OFICIAL",
     "difusion_desde_franja",
+    "factor_actividad_crepuscular",
     "ETIQUETA_SUPUESTA",
     "KAPPA_ETIQUETA_SUPUESTA",
     "EtiquetaInsecticida",

@@ -39,17 +39,19 @@ class ConfiguracionInterfaz:
 
     # Decodificador y operación (§6)
     U: int = 4
-    n: int = 2000  # tope de seguridad de tramos; la ruta termina por horario
+    n: int = 2000  # tope de seguridad de tramos; la ruta termina por duración máx. / horario / tanque
     v_kmh: float = 15.0
     h_ini_h: float = 17.0
     h_fin_h: float = 19.0
+    duracion_max_ruta_min: float = 20.0  # 20 min (~5 km) para desacoplar h_k de la duración
+    usar_actividad_crepuscular: bool = True
 
-    # Costos y cotas (§9–§11 — mezcla ULV 1:9)
-    V_tanque: float = 40.0
+    # Costos y cotas operativas reales por colonia (§9–§11: 1 tanque por unidad sin recarga)
+    V_tanque: float = 15.0
     c_unidad: float = 1500.0
     c_km: float = 15.0
-    Q_max: float = 100.0
-    B: float = 15000.0
+    Q_max: float = 25.0
+    B: float = 4500.0
 
     # Algoritmo genético (§12)
     poblacion: int = 80
@@ -102,6 +104,7 @@ class ConfiguracionInterfaz:
             lam=self.lam,
             t_cola=self.t_cola,
             kappa=self.kappa,
+            usar_actividad_crepuscular=self.usar_actividad_crepuscular,
         )
 
     def a_parametros_aptitud(self) -> ParametrosAptitud:
@@ -131,6 +134,7 @@ class ConfiguracionInterfaz:
             n=self.n,
             h_ini=self.h_ini_h * 3600.0,
             h_fin=self.h_fin_h * 3600.0,
+            duracion_max_ruta_s=self.duracion_max_ruta_min * 60.0,
             q_min=self.q_min,
             q_max=self.q_max,
             v_ms=self.v_kmh / 3.6,
