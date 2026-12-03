@@ -12,6 +12,7 @@ from aedesgen.decodificador.rutas import (
     EstrategiaDecodificada,
     LimitesCromosoma,
     decodificar_cromosoma,
+    riesgo_por_arista,
     rutas_a_aportes_por_paso,
 )
 from aedesgen.simulador.concentracion import (
@@ -27,7 +28,6 @@ class ParametrosAptitud:
 
     c_unidad: float = 1500.0   # MXN por unidad desplegada
     c_km: float = 15.0         # MXN por kilómetro recorrido
-    c_L: float = 45.0          # MXN por litro de mezcla ULV 1:9 (Aqua K-Othrine EW 20)
     Q_max: float = 100.0       # L máximos de mezcla ULV permitidos en la jornada (> 0)
     B: float = 15000.0         # MXN de presupuesto máximo (> 0)
     V_tanque: float = 40.0     # L de capacidad del tanque de mezcla por unidad ULV (> 0)
@@ -40,8 +40,8 @@ class ParametrosAptitud:
             raise ValueError("B (presupuesto) debe ser estrictamente positivo.")
         if self.V_tanque <= 0.0:
             raise ValueError("V_tanque debe ser estrictamente positivo.")
-        if self.c_unidad < 0.0 or self.c_km < 0.0 or self.c_L < 0.0:
-            raise ValueError("Los costos c_unidad, c_km y c_L no pueden ser negativos.")
+        if self.c_unidad < 0.0 or self.c_km < 0.0:
+            raise ValueError("Los costos c_unidad y c_km no pueden ser negativos.")
         if self.factor_penalizacion < 0.0:
             raise ValueError("factor_penalizacion no puede ser negativo.")
 
@@ -90,15 +90,14 @@ def calcular_desperdicio(E: np.ndarray, R: np.ndarray, E_fuga: float = 0.0) -> f
 def calcular_costo(
     n_unidades: int,
     longitud_total_km: float,
-    Q: float,
     params: ParametrosAptitud,
 ) -> float:
-    """Calcula K = N_u·c_unidad + c_km·Σ L_{k,km} + c_L·Q [MXN] (§9)."""
-    return (
-        int(n_unidades) * params.c_unidad
-        + params.c_km * float(longitud_total_km)
-        + params.c_L * float(Q)
-    )
+    """Calcula el costo de operación K = N_u·c_unidad + c_km·Σ L_{k,km} [MXN] (§9).
+
+    El insecticida NO entra en K: ya es el objetivo Q. Incluirlo en ambos duplicaba el mismo
+    criterio (correlación 0.96 entre Q y K en cromosomas aleatorios).
+    """
+    return int(n_unidades) * params.c_unidad + params.c_km * float(longitud_total_km)
 
 
 def calcular_penalizacion(
@@ -136,7 +135,7 @@ def evaluar_objetivos(
     n_u = len(rutas_activas)
     long_km = estrategia.longitud_total_km
     Q = estrategia.insecticida_total_l
-    K = calcular_costo(n_u, long_km, Q, params)
+    K = calcular_costo(n_u, long_km, params)
 
     litros_por_unidad = [r.litros_totales for r in rutas_activas]
     P, v_tanque, v_Q, v_K = calcular_penalizacion(litros_por_unidad, Q, K, params)
@@ -185,7 +184,8 @@ def evaluar_cromosoma(
     guardar_historial: bool = False,
 ) -> tuple[EvaluacionObjetivos, EstrategiaDecodificada, ResultadoSimulacion]:
     """Pipeline completo: cromosoma → decodificación → simulación → objetivos y aptitud."""
-    estrategia = decodificar_cromosoma(cromosoma, escenario.grafo, limites)
+    riesgos = riesgo_por_arista(escenario.aristas_celdas, escenario.mapa_riesgo.R)
+    estrategia = decodificar_cromosoma(cromosoma, escenario.grafo, limites, riesgo_aristas=riesgos)
     aportes, t_ini = rutas_a_aportes_por_paso(
         estrategia=estrategia,
         aristas_celdas=escenario.aristas_celdas,

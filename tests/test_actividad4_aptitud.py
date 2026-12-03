@@ -68,9 +68,10 @@ def test_objetivos_riesgo_eliminado_y_costo():
     esperado = (0.8 * 0.5 + 1.0 * 1.0) / (0.8 + 0.2 + 1.0)
     assert e_hat == pytest.approx(esperado)
 
-    params = ParametrosAptitud(c_unidad=1000.0, c_km=20.0, c_L=300.0)
-    K = calcular_costo(n_unidades=2, longitud_total_km=5.0, Q=10.0, params=params)
-    assert K == pytest.approx(2 * 1000.0 + 20.0 * 5.0 + 300.0 * 10.0)
+    params = ParametrosAptitud(c_unidad=1000.0, c_km=20.0)
+    K = calcular_costo(n_unidades=2, longitud_total_km=5.0, params=params)
+    # El insecticida no entra en K (ya es el objetivo Q)
+    assert K == pytest.approx(2 * 1000.0 + 20.0 * 5.0)
 
 
 @pytest.mark.kg("desperdicio_d", "pruebas_aptitud")
@@ -119,7 +120,7 @@ def test_caso_borde_sin_exposicion_sin_division_entre_cero():
 def test_penalizacion_factibilidad_monotonicidad_e_invarianza_monetaria():
     """§14: P=1 en F; violar V_tanque, Q_max o B da P<1; P y f son invariantes a escala monetaria."""
     params = ParametrosAptitud(
-        c_unidad=1000.0, c_km=10.0, c_L=200.0, Q_max=20.0, B=10000.0, V_tanque=10.0
+        c_unidad=1000.0, c_km=10.0, Q_max=20.0, B=10000.0, V_tanque=10.0
     )
 
     # Solución factible -> P == 1
@@ -143,7 +144,6 @@ def test_penalizacion_factibilidad_monotonicidad_e_invarianza_monetaria():
     params_usd = ParametrosAptitud(
         c_unidad=params.c_unidad * escala,
         c_km=params.c_km * escala,
-        c_L=params.c_L * escala,
         Q_max=params.Q_max,
         B=params.B * escala,
         V_tanque=params.V_tanque,

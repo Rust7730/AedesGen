@@ -25,7 +25,8 @@ class ConfiguracionInterfaz:
     ell: float = 150.0
 
     # Simulador (§7, §8)
-    D: float = 5.0
+    # None ⇒ D se deriva del ancho de franja de la etiqueta (difusion_desde_franja)
+    D: float | None = None
     dt: float = 10.0
     lam: float = 1.0 / 600.0
     t_cola: float = 1800.0
@@ -38,7 +39,7 @@ class ConfiguracionInterfaz:
 
     # Decodificador y operación (§6)
     U: int = 4
-    n: int = 30
+    n: int = 2000  # tope de seguridad de tramos; la ruta termina por horario
     v_kmh: float = 15.0
     h_ini_h: float = 17.0
     h_fin_h: float = 19.0
@@ -47,7 +48,6 @@ class ConfiguracionInterfaz:
     V_tanque: float = 40.0
     c_unidad: float = 1500.0
     c_km: float = 15.0
-    c_L: float = 45.0
     Q_max: float = 100.0
     B: float = 15000.0
 
@@ -76,6 +76,11 @@ class ConfiguracionInterfaz:
         return self.etiqueta().kappa(lam=self.lam, dt=self.dt)
 
     @property
+    def difusion(self) -> float:
+        """D efectivo: el capturado o, si es None, el derivado de la franja de la etiqueta."""
+        return self.D if self.D is not None else self.etiqueta().difusion(self.lam)
+
+    @property
     def q_min(self) -> float:
         return self.etiqueta().q_min
 
@@ -92,7 +97,7 @@ class ConfiguracionInterfaz:
     def a_parametros_simulador(self) -> ParametrosSimulador:
         return ParametrosSimulador(
             dx=self.dx,
-            D=self.D,
+            D=self.difusion,
             dt=self.dt,
             lam=self.lam,
             t_cola=self.t_cola,
@@ -103,7 +108,6 @@ class ConfiguracionInterfaz:
         return ParametrosAptitud(
             c_unidad=self.c_unidad,
             c_km=self.c_km,
-            c_L=self.c_L,
             Q_max=self.Q_max,
             B=self.B,
             V_tanque=self.V_tanque,

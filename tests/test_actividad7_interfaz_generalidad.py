@@ -105,3 +105,16 @@ def test_interfaz_pyside6_headless_ejecuta_optimizacion(tmp_path: Path):
     assert (tmp_path / "curva_aptitud.png").exists()
     ventana.close()
     app.processEvents()
+
+
+def test_configuracion_deriva_difusion_y_no_cobra_insecticida_en_k():
+    from aedesgen.simulador import difusion_desde_franja
+
+    cfg = ConfiguracionInterfaz()
+    assert cfg.D is None
+    assert cfg.a_parametros_simulador().D == pytest.approx(
+        difusion_desde_franja(cfg.ancho_franja_m, cfg.lam)
+    )
+    assert not hasattr(cfg.a_parametros_aptitud(), "c_L")
+    # Capturar D explícito sigue siendo posible para análisis de sensibilidad
+    assert ConfiguracionInterfaz(D=1.0).a_parametros_simulador().D == pytest.approx(1.0)

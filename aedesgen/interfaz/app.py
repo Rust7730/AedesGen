@@ -79,7 +79,6 @@ class VentanaAedesGen(QMainWindow):
         self.spin_w_cria = self._dbl(0.0, 1.0, 0.1, 0.05)
         self.spin_dx = self._dbl(10.0, 100.0, 50.0, 5.0)
         self.spin_ell = self._dbl(20.0, 500.0, 150.0, 10.0)
-        self.spin_D = self._dbl(0.0, 50.0, 5.0, 0.5)
         self.spin_dt = self._dbl(1.0, 60.0, 20.0, 1.0)
         self.spin_v = self._dbl(5.0, 40.0, 15.0, 1.0)
         self.spin_tanque = self._dbl(1.0, 200.0, 40.0, 5.0)
@@ -97,7 +96,6 @@ class VentanaAedesGen(QMainWindow):
         form.addRow("Peso criaderos (w₄):", self.spin_w_cria)
         form.addRow("Celda Δx (m):", self.spin_dx)
         form.addRow("Influencia ℓ (m):", self.spin_ell)
-        form.addRow("Difusión D (m²/s):", self.spin_D)
         form.addRow("Paso Δt (s):", self.spin_dt)
         form.addRow("Velocidad v (km/h):", self.spin_v)
         form.addRow("Tanque V (L):", self.spin_tanque)
@@ -182,7 +180,6 @@ class VentanaAedesGen(QMainWindow):
             w_criaderos=self.spin_w_cria.value(),
             dx=self.spin_dx.value(),
             ell=self.spin_ell.value(),
-            D=self.spin_D.value(),
             dt=self.spin_dt.value(),
             v_kmh=self.spin_v.value(),
             V_tanque=self.spin_tanque.value(),
