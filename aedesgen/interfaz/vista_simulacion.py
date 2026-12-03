@@ -565,9 +565,18 @@ class LienzoSimulacion(QWidget):
 
     def _dibujar_panel(self, p: QPainter, estados: list) -> None:
         f = p.font()
-        p.setPen(Qt.PenStyle.NoPen)
+        f.setPointSize(9)
+        f.setBold(False)
+        p.setFont(f)
+        lineas = [
+            f"Unidad {u.numero}: {txt} · {restante:.1f}/{self.datos.v_tanque:.0f} L" for u, txt, restante in estados
+        ]
+        metricas = p.fontMetrics()
+        ancho_txt = max([metricas.horizontalAdvance(t) for t in lineas] + [200])
+        ancho = min(ancho_txt + 44, max(262.0, self.width() * 0.6))
         alto = 46 + 20 * len(estados)
-        caja = QRectF(10, 10, 262, alto)
+        caja = QRectF(10, 10, ancho, alto)
+        p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(255, 255, 255, 228))
         p.drawRoundedRect(caja, 8, 8)
         f.setBold(True)
@@ -579,16 +588,16 @@ class LienzoSimulacion(QWidget):
         f.setBold(False)
         p.setFont(f)
         p.setPen(QColor("#475569"))
-        p.drawText(QRectF(100, 14, 165, 28), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
-                   self.datos.titulo)
-        for k, (u, txt, restante) in enumerate(estados):
+        p.drawText(QRectF(caja.right() - 175, 14, 165, 28),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, self.datos.titulo)
+        for k, ((u, _txt, _r), linea) in enumerate(zip(estados, lineas)):
             y = 46 + 20 * k
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(u.color))
             p.drawEllipse(QPointF(26, y + 8), 5, 5)
             p.setPen(QColor("#0f172a"))
-            p.drawText(QRectF(38, y, 230, 16), Qt.AlignmentFlag.AlignVCenter,
-                       f"Unidad {u.numero}: {txt} · {restante:.1f}/{self.datos.v_tanque:.0f} L")
+            p.drawText(QRectF(38, y, ancho - 34, 16), Qt.AlignmentFlag.AlignVCenter,
+                       metricas.elidedText(linea, Qt.TextElideMode.ElideRight, int(ancho - 34)))
 
         # leyenda inferior
         ley = QRectF(10, self.height() - 34, 470, 24)
