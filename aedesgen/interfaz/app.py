@@ -78,6 +78,8 @@ class VentanaAedesGen(QMainWindow):
         self.spin_dt = self._dbl(1.0, 60.0, 20.0, 1.0)
         self.spin_v = self._dbl(5.0, 40.0, 15.0, 1.0)
         self.spin_tanque = self._dbl(1.0, 200.0, 15.0, 1.0)
+        self.spin_tasa = self._dbl(0.01, 10.0, 0.2, 0.05)
+        self.spin_franja = self._dbl(5.0, 300.0, 50.0, 5.0)
         self.spin_B = self._dbl(500.0, 500000.0, 15000.0, 500.0)
         self.spin_Qmax = self._dbl(1.0, 500.0, 40.0, 2.0)
         self.spin_pob = self._int(4, 200, 12)
@@ -94,6 +96,8 @@ class VentanaAedesGen(QMainWindow):
         form.addRow("Paso Δt (s):", self.spin_dt)
         form.addRow("Velocidad v (km/h):", self.spin_v)
         form.addRow("Tanque V (L):", self.spin_tanque)
+        form.addRow("Etiqueta: tasa (L/ha):", self.spin_tasa)
+        form.addRow("Etiqueta: ancho franja (m):", self.spin_franja)
         form.addRow("Presupuesto B (MXN):", self.spin_B)
         form.addRow("Insecticida Qmax (L):", self.spin_Qmax)
         form.addRow("Población AG:", self.spin_pob)
@@ -177,6 +181,8 @@ class VentanaAedesGen(QMainWindow):
             dt=self.spin_dt.value(),
             v_kmh=self.spin_v.value(),
             V_tanque=self.spin_tanque.value(),
+            tasa_l_ha=self.spin_tasa.value(),
+            ancho_franja_m=self.spin_franja.value(),
             B=self.spin_B.value(),
             Q_max=self.spin_Qmax.value(),
             poblacion=self.spin_pob.value(),
@@ -205,6 +211,7 @@ class VentanaAedesGen(QMainWindow):
         lineas = [
             f"Escenario: {esc.nombre}",
             f"Pesos efectivos: {esc.mapa_riesgo.pesos_efectivos}",
+            f"Etiqueta: q ∈ [{cfg.q_min:.2f}, {cfg.q_max:.2f}] L/km | κ = {cfg.kappa:.1f} m²/(L·s)",
             f"Generaciones: {res.generaciones_ejecutadas} ({res.motivo_paro}) | Semilla: {res.semilla}",
             "",
         ]

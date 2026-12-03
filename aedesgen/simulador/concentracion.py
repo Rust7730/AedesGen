@@ -34,6 +34,65 @@ def calibrar_kappa(
 
 
 @dataclass(frozen=True)
+class EtiquetaInsecticida:
+    """Datos de la etiqueta del insecticida: fuente única de la dosis q y de κ (§6 y §8).
+
+    La dosis por kilómetro y la constante de mortalidad κ deben salir de la misma etiqueta;
+    si se fijan por separado, el modelo puede volverse trivial (toda ruta mata todo) o inútil.
+
+    Conversiones:
+    - Dosis superficial de etiqueta: ``tasa_l_ha / 10 000`` [L/m²].
+    - Dosis por kilómetro de calle: una franja de ``ancho_franja_m`` metros a lo largo de
+      1 km cubre ``ancho_franja_m / 10`` ha, así que ``q = tasa_l_ha · ancho_franja_m / 10`` [L/km].
+
+    SUPUESTO: los valores por defecto son provisionales y deben reemplazarse con la etiqueta
+    del producto que se use (tasa de aplicación y ancho efectivo de la franja de aspersión).
+    """
+
+    tasa_l_ha: float = 0.2
+    ancho_franja_m: float = 50.0
+    mortalidad_etiqueta: float = 0.90
+    factor_q_min: float = 0.5
+    factor_q_max: float = 1.5
+
+    def __post_init__(self) -> None:
+        if self.tasa_l_ha <= 0.0:
+            raise ValueError("tasa_l_ha debe ser positiva.")
+        if self.ancho_franja_m <= 0.0:
+            raise ValueError("ancho_franja_m debe ser positivo.")
+        if not (0.0 < self.mortalidad_etiqueta < 1.0):
+            raise ValueError("mortalidad_etiqueta debe estar en el intervalo abierto (0, 1).")
+        if not (0.0 <= self.factor_q_min <= self.factor_q_max):
+            raise ValueError("Se requiere 0 <= factor_q_min <= factor_q_max.")
+
+    @property
+    def dosis_l_m2(self) -> float:
+        """Dosis superficial de etiqueta en L/m²."""
+        return self.tasa_l_ha / 10_000.0
+
+    @property
+    def q_etiqueta_l_km(self) -> float:
+        """Dosis de etiqueta expresada por kilómetro de calle recorrida (L/km)."""
+        return self.tasa_l_ha * self.ancho_franja_m / 10.0
+
+    @property
+    def q_min(self) -> float:
+        return self.factor_q_min * self.q_etiqueta_l_km
+
+    @property
+    def q_max(self) -> float:
+        return self.factor_q_max * self.q_etiqueta_l_km
+
+    def kappa(self, lam: float, dt: float) -> float:
+        """κ calibrada con la dosis de esta misma etiqueta (§8)."""
+        return calibrar_kappa(self.dosis_l_m2, self.mortalidad_etiqueta, lam=lam, dt=dt)
+
+
+ETIQUETA_SUPUESTA = EtiquetaInsecticida()
+KAPPA_ETIQUETA_SUPUESTA = ETIQUETA_SUPUESTA.kappa(lam=1.0 / 600.0, dt=10.0)
+
+
+@dataclass(frozen=True)
 class ParametrosSimulador:
     """Parámetros físicos y numéricos del simulador (§7 y §8)."""
 
@@ -42,7 +101,9 @@ class ParametrosSimulador:
     dt: float = 10.0
     lam: float = 1.0 / 600.0
     t_cola: float = 1800.0
-    kappa: float = 1.0
+    # κ por defecto calibrada con la etiqueta supuesta (ver EtiquetaInsecticida); usa
+    # ``EtiquetaInsecticida.kappa(lam, dt)`` cuando cambien la etiqueta, λ o Δt.
+    kappa: float = KAPPA_ETIQUETA_SUPUESTA
     frontera: str = "abierta"
 
     def __post_init__(self) -> None:

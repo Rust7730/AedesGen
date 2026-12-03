@@ -9,7 +9,7 @@ from typing import Any, Mapping
 import networkx as nx
 import numpy as np
 
-from aedesgen.simulador.concentracion import deposito_a_aporte
+from aedesgen.simulador.concentracion import ETIQUETA_SUPUESTA, deposito_a_aporte
 
 G_MAX_EXCLUSIVO = float(np.nextafter(1.0, 0.0))
 
@@ -26,8 +26,9 @@ class LimitesCromosoma:
     n: int = 30
     h_ini: float = 17 * 3600.0
     h_fin: float = 19 * 3600.0
-    q_min: float = 0.5
-    q_max: float = 3.0
+    # Rango de dosis derivado de la etiqueta (EtiquetaInsecticida.q_min / q_max)
+    q_min: float = ETIQUETA_SUPUESTA.q_min
+    q_max: float = ETIQUETA_SUPUESTA.q_max
     v_ms: float = 15.0 / 3.6  # 15 km/h ≈ 4.1667 m/s
 
     def __post_init__(self) -> None:

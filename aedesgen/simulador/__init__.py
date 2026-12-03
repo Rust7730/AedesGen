@@ -1,6 +1,9 @@
 """Actividad 2: simulador de concentración superficial, difusión 2D, exposición y mortalidad."""
 
 from aedesgen.simulador.concentracion import (
+    ETIQUETA_SUPUESTA,
+    KAPPA_ETIQUETA_SUPUESTA,
+    EtiquetaInsecticida,
     ParametrosSimulador,
     ResultadoSimulacion,
     calcular_supervivencia,
@@ -11,6 +14,9 @@ from aedesgen.simulador.concentracion import (
 )
 
 __all__ = [
+    "ETIQUETA_SUPUESTA",
+    "KAPPA_ETIQUETA_SUPUESTA",
+    "EtiquetaInsecticida",
     "ParametrosSimulador",
     "ResultadoSimulacion",
     "calcular_supervivencia",

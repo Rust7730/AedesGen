@@ -172,3 +172,39 @@ def test_supervivencia_y_calibracion_kappa():
     )
     mortalidad_sim = 1.0 - float(res.s[1, 1])
     assert mortalidad_sim == pytest.approx(mortalidad_obj, abs=1e-3)
+
+
+@pytest.mark.kg("constante_kappa", "etiqueta_insecticida")
+def test_etiqueta_es_fuente_unica_de_dosis_q_y_kappa():
+    from aedesgen.decodificador import LimitesCromosoma
+    from aedesgen.interfaz.parametros import ConfiguracionInterfaz
+    from aedesgen.simulador import (
+        ETIQUETA_SUPUESTA,
+        KAPPA_ETIQUETA_SUPUESTA,
+        EtiquetaInsecticida,
+    )
+
+    et = EtiquetaInsecticida(tasa_l_ha=0.3, ancho_franja_m=40.0, mortalidad_etiqueta=0.9)
+    # 1 km de calle con franja de 40 m cubre 4 ha -> 0.3 L/ha · 4 ha = 1.2 L/km
+    assert et.q_etiqueta_l_km == pytest.approx(1.2)
+    assert et.dosis_l_m2 == pytest.approx(0.3 / 10_000.0)
+    assert et.q_min == pytest.approx(0.5 * 1.2) and et.q_max == pytest.approx(1.5 * 1.2)
+
+    # κ de la etiqueta: una dosis de etiqueta en una celda aislada produce su mortalidad
+    lam, dt = 1.0 / 600.0, 10.0
+    p = ParametrosSimulador(dx=25.0, D=0.0, dt=dt, lam=lam, t_cola=6000.0,
+                            kappa=et.kappa(lam, dt), frontera="cerrada")
+    C0 = np.zeros((3, 3))
+    C0[1, 1] = et.dosis_l_m2 / math.exp(-lam * dt)
+    res = simular_concentracion((3, 3), None, p, t_ini=0.0, t_fin=0.0, C_inicial=C0)
+    assert 1.0 - res.s[1, 1] == pytest.approx(0.9, abs=0.01)
+
+    # Valores por defecto coherentes entre simulador, decodificador e interfaz
+    assert ParametrosSimulador().kappa == pytest.approx(KAPPA_ETIQUETA_SUPUESTA)
+    lim = LimitesCromosoma(xmin=0.0, xmax=1.0, ymin=0.0, ymax=1.0)
+    assert (lim.q_min, lim.q_max) == pytest.approx((ETIQUETA_SUPUESTA.q_min, ETIQUETA_SUPUESTA.q_max))
+    cfg = ConfiguracionInterfaz(dt=20.0, dx=50.0)
+    assert cfg.a_parametros_simulador().kappa == pytest.approx(cfg.etiqueta().kappa(cfg.lam, 20.0))
+    assert cfg.a_limites_cromosoma(
+        __import__("aedesgen.datos", fromlist=["RejillaEspacial"]).RejillaEspacial.desde_limites(0, 0, 100, 100, 50)
+    ).q_max == pytest.approx(cfg.q_max)

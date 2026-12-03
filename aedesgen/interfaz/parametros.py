@@ -9,7 +9,7 @@ from aedesgen.aptitud.evaluacion import ParametrosAptitud
 from aedesgen.datos.rejilla import RejillaEspacial
 from aedesgen.datos.riesgo import ParametrosRiesgo, normalizar_pesos
 from aedesgen.decodificador.rutas import LimitesCromosoma
-from aedesgen.simulador.concentracion import ParametrosSimulador
+from aedesgen.simulador.concentracion import EtiquetaInsecticida, ParametrosSimulador
 
 
 @dataclass
@@ -29,7 +29,12 @@ class ConfiguracionInterfaz:
     dt: float = 10.0
     lam: float = 1.0 / 600.0
     t_cola: float = 1800.0
-    kappa: float = 500.0
+
+    # Etiqueta del insecticida (§6, §8): fuente única de κ y del rango de dosis q.
+    # SUPUESTO: reemplazar con la tasa y el ancho de franja de la etiqueta real.
+    tasa_l_ha: float = 0.2
+    ancho_franja_m: float = 50.0
+    mortalidad_etiqueta: float = 0.90
 
     # Decodificador y operación (§6)
     U: int = 4
@@ -37,8 +42,6 @@ class ConfiguracionInterfaz:
     v_kmh: float = 15.0
     h_ini_h: float = 17.0
     h_fin_h: float = 19.0
-    q_min: float = 0.5
-    q_max: float = 3.0
 
     # Costos y cotas (§9–§11)
     V_tanque: float = 15.0
@@ -59,6 +62,26 @@ class ConfiguracionInterfaz:
             (self.w_rio, self.w_agua, self.w_poblacion, self.w_criaderos),
             tiene_criaderos=tiene_criaderos,
         )
+
+    def etiqueta(self) -> EtiquetaInsecticida:
+        return EtiquetaInsecticida(
+            tasa_l_ha=self.tasa_l_ha,
+            ancho_franja_m=self.ancho_franja_m,
+            mortalidad_etiqueta=self.mortalidad_etiqueta,
+        )
+
+    @property
+    def kappa(self) -> float:
+        """κ calibrada con la misma etiqueta que define el rango de dosis."""
+        return self.etiqueta().kappa(lam=self.lam, dt=self.dt)
+
+    @property
+    def q_min(self) -> float:
+        return self.etiqueta().q_min
+
+    @property
+    def q_max(self) -> float:
+        return self.etiqueta().q_max
 
     def a_parametros_riesgo(self) -> ParametrosRiesgo:
         return ParametrosRiesgo(
