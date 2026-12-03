@@ -213,3 +213,20 @@ def test_etiqueta_es_fuente_unica_de_dosis_q_y_kappa():
     assert cfg.a_limites_cromosoma(
         __import__("aedesgen.datos", fromlist=["RejillaEspacial"]).RejillaEspacial.desde_limites(0, 0, 100, 100, 50)
     ).q_max == pytest.approx(cfg.q_max)
+
+
+def test_difusion_derivada_de_la_franja_es_estable_y_cubre_media_franja():
+    from aedesgen.simulador import D_ETIQUETA_OFICIAL, difusion_desde_franja
+
+    lam = 1.0 / 600.0
+    D = difusion_desde_franja(50.0, lam)
+    assert D == pytest.approx(D_ETIQUETA_OFICIAL)
+    assert D == pytest.approx(50.0**2 * lam / (16.0 * math.log(2.0)))
+    # En una vida media la semianchura √(4·D·t½) es media franja (25 m)
+    t_mitad = math.log(2.0) / lam
+    assert math.sqrt(4.0 * D * t_mitad) == pytest.approx(25.0)
+    # El paso explícito sigue siendo estable con dx = 25 m y dt = 10 s
+    assert ParametrosSimulador().r <= 0.25
+    assert ParametrosSimulador().D == pytest.approx(D)
+    with pytest.raises(ValueError):
+        difusion_desde_franja(0.0, lam)

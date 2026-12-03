@@ -93,9 +93,30 @@ class EtiquetaInsecticida:
         """κ calibrada con la dosis de esta misma etiqueta (§8)."""
         return calibrar_kappa(self.dosis_l_m2, self.mortalidad_etiqueta, lam=lam, dt=dt)
 
+    def difusion(self, lam: float) -> float:
+        """D [m²/s] coherente con el ancho de franja de esta etiqueta (§7)."""
+        return difusion_desde_franja(self.ancho_franja_m, lam)
+
+
+def difusion_desde_franja(ancho_franja_m: float, lam: float) -> float:
+    """Coeficiente de difusión D tal que la nube cubre el ancho de franja de la etiqueta.
+
+    En difusión 2D la nube se abre con desviación ``σ = √(2·D·t)``. Se pide que durante una
+    vida media ``t½ = ln 2 / λ`` la semianchura ``√(4·D·t½)`` sea igual a media franja:
+    ``D = (franja / 2)² / (4·t½) = franja² · λ / (16 · ln 2)``.
+    Con franja = 50 m y λ = 1/600 s⁻¹ resulta D ≈ 0.38 m²/s (antes se usaba 5 m²/s, que abría
+    la nube ≈ 180 m aunque la dosis se calculaba para 50 m).
+    """
+    if ancho_franja_m <= 0.0:
+        raise ValueError("ancho_franja_m debe ser positivo.")
+    if lam <= 0.0:
+        raise ValueError("lam debe ser positiva.")
+    return ancho_franja_m * ancho_franja_m * lam / (16.0 * math.log(2.0))
+
 
 ETIQUETA_OFICIAL = EtiquetaInsecticida()
 KAPPA_ETIQUETA_OFICIAL = ETIQUETA_OFICIAL.kappa(lam=1.0 / 600.0, dt=10.0)
+D_ETIQUETA_OFICIAL = ETIQUETA_OFICIAL.difusion(lam=1.0 / 600.0)
 # Alias de compatibilidad hacia atrás
 ETIQUETA_SUPUESTA = ETIQUETA_OFICIAL
 KAPPA_ETIQUETA_SUPUESTA = KAPPA_ETIQUETA_OFICIAL
@@ -106,7 +127,8 @@ class ParametrosSimulador:
     """Parámetros físicos y numéricos del simulador (§7 y §8)."""
 
     dx: float = 25.0
-    D: float = 5.0
+    # D por defecto coherente con la franja de la etiqueta (≈ 0.38 m²/s)
+    D: float = D_ETIQUETA_OFICIAL
     dt: float = 10.0
     lam: float = 1.0 / 600.0
     t_cola: float = 1800.0
