@@ -54,6 +54,9 @@ from PySide6.QtWidgets import (
 )
 
 from aedesgen.ag import (
+    CRUZAS,
+    MUTACIONES,
+    SELECCIONES,
     AnalisisEscenario,
     PlanEvaluado,
     ResultadoAG,
@@ -470,6 +473,40 @@ class VentanaAedesGen(QMainWindow):
         fa.addRow("Población", self.spin_pob)
         fa.addRow("Generaciones máx.", self.spin_gen)
         fa.addRow("Semilla", self.spin_semilla)
+
+        # Estrategia y parámetros de cada etapa del AG
+        self.combo_seleccion = QComboBox()
+        for clave, nombre in SELECCIONES.items():
+            self.combo_seleccion.addItem(nombre, clave)
+        self.spin_k = self._int(2, 10, cfg_def.k_torneo)
+        self.combo_cruza = QComboBox()
+        for clave, nombre in CRUZAS.items():
+            self.combo_cruza.addItem(nombre, clave)
+        self.spin_pc = self._dbl(0.0, 1.0, cfg_def.prob_cruza, 0.05)
+        self.spin_alpha = self._dbl(0.0, 2.0, cfg_def.alpha_blx, 0.1)
+        self.combo_mutacion = QComboBox()
+        for clave, nombre in MUTACIONES.items():
+            self.combo_mutacion.addItem(nombre, clave)
+        self.spin_pm = self._dbl(0.0, 1.0, cfg_def.prob_mutacion, 0.01)
+        self.spin_sigma = self._dbl(0.01, 1.0, cfg_def.sigma_rel, 0.01)
+        self.spin_elite = self._int(0, 20, cfg_def.elitismo)
+        self.spin_paciencia = self._int(1, 300, cfg_def.paciencia_paro)
+        lbl_estr = QLabel("Estrategias por etapa")
+        lbl_estr.setStyleSheet("font-weight: 600; color: #0f766e; margin-top: 4px;")
+        fa.addRow(lbl_estr)
+        fa.addRow("Selección de padres", self.combo_seleccion)
+        fa.addRow("   Tamaño del torneo k", self.spin_k)
+        fa.addRow("Cruza", self.combo_cruza)
+        fa.addRow("   Probabilidad de cruza", self.spin_pc)
+        fa.addRow("   α de BLX", self.spin_alpha)
+        fa.addRow("Mutación", self.combo_mutacion)
+        fa.addRow("   Probabilidad por gen", self.spin_pm)
+        fa.addRow("   σ (fracción del rango)", self.spin_sigma)
+        fa.addRow("Poda: élite que pasa intacta", self.spin_elite)
+        fa.addRow("Paro: generaciones sin mejora", self.spin_paciencia)
+        for combo in (self.combo_seleccion, self.combo_cruza, self.combo_mutacion):
+            combo.currentIndexChanged.connect(lambda _i: self._actualizar_estrategias())
+        self._actualizar_estrategias()
         self.lbl_estimacion = QLabel(" ")
         self.lbl_estimacion.setObjectName("nota")
         self.lbl_estimacion.setWordWrap(True)
@@ -739,6 +776,12 @@ class VentanaAedesGen(QMainWindow):
         sb.setValue(val)
         return sb
 
+    def _actualizar_estrategias(self) -> None:
+        """Activa solo los parámetros que usa la estrategia elegida."""
+        self.spin_k.setEnabled(self.combo_seleccion.currentData() == "torneo")
+        self.spin_alpha.setEnabled(self.combo_cruza.currentData() == "blx")
+        self.spin_sigma.setEnabled(self.combo_mutacion.currentData() == "gaussiana")
+
     def _on_avanzado(self, visible: bool) -> None:
         for w in self._contenido_avanzado:
             w.setVisible(visible)
@@ -834,6 +877,16 @@ class VentanaAedesGen(QMainWindow):
             poblacion=self.spin_pob.value(),
             max_generaciones=self.spin_gen.value(),
             semilla=self.spin_semilla.value(),
+            paciencia_paro=self.spin_paciencia.value(),
+            seleccion=self.combo_seleccion.currentData(),
+            k_torneo=min(self.spin_k.value(), self.spin_pob.value()),
+            cruza=self.combo_cruza.currentData(),
+            prob_cruza=self.spin_pc.value(),
+            alpha_blx=self.spin_alpha.value(),
+            mutacion=self.combo_mutacion.currentData(),
+            prob_mutacion=self.spin_pm.value(),
+            sigma_rel=self.spin_sigma.value(),
+            elitismo=min(self.spin_elite.value(), self.spin_pob.value() - 1),
         )
 
     def cargar_escenario_actual(self) -> EscenarioCiudad:
@@ -1148,6 +1201,8 @@ class VentanaAedesGen(QMainWindow):
             f"Pesos efectivos: {self.escenario_actual.mapa_riesgo.pesos_efectivos}",
             f"Etiqueta: q ∈ [{cfg.q_min:.2f}, {cfg.q_max:.2f}] L/km | κ = {cfg.kappa:.1f} m²/(L·s)",
             f"Meta Ê_min: {cfg.E_min * 100:.0f} % | Presupuesto B: {_mxn(cfg.B)} | Qmax: {cfg.Q_max:.1f} L",
+            f"Estrategias: selección {SELECCIONES[cfg.seleccion]}, cruza {CRUZAS[cfg.cruza]} (p={cfg.prob_cruza:.2f}), "
+            f"mutación {MUTACIONES[cfg.mutacion]} (p={cfg.prob_mutacion:.2f}), élite {cfg.elitismo}",
             f"Evaluaciones del AG: {res.evaluaciones} | Generaciones: {res.generaciones_ejecutadas} "
             f"({res.motivo_paro}) | Semilla: {res.semilla}",
             "" if res.top3_diverso else "Aviso: no hubo 3 planes suficientemente distintos; se completó con los siguientes mejores.",

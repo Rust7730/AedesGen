@@ -62,6 +62,15 @@ class ConfiguracionInterfaz:
     max_generaciones: int = 150
     paciencia_paro: int = 30
     semilla: int = 42
+    seleccion: str = "torneo"
+    k_torneo: int = 3
+    cruza: str = "blx"
+    prob_cruza: float = 0.9
+    alpha_blx: float = 0.5
+    mutacion: str = "gaussiana"
+    prob_mutacion: float = 0.05
+    sigma_rel: float = 0.10
+    elitismo: int = 2
 
     def pesos_normalizados(self, tiene_criaderos: bool = True) -> tuple[float, float, float, float]:
         return normalizar_pesos(
@@ -129,6 +138,15 @@ class ConfiguracionInterfaz:
             max_generaciones=self.max_generaciones,
             paciencia_paro=self.paciencia_paro,
             semilla=self.semilla,
+            seleccion=self.seleccion,
+            k_torneo=self.k_torneo,
+            cruza=self.cruza,
+            prob_cruza=self.prob_cruza,
+            alpha_blx=self.alpha_blx,
+            mutacion=self.mutacion,
+            prob_mutacion=self.prob_mutacion,
+            sigma_rel=self.sigma_rel,
+            elitismo=self.elitismo,
         )
 
     def a_limites_cromosoma(self, rejilla: RejillaEspacial) -> LimitesCromosoma:

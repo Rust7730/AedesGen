@@ -350,3 +350,24 @@ def test_interfaz_recalcula_escenario_al_cambiar_limites_y_explora_flota():
     assert ventana.vista_sim.combo_plan.currentText().startswith("Hipotético")
     ventana.close()
     app.processEvents()
+
+
+def test_interfaz_permite_elegir_estrategias_del_ag():
+    from PySide6.QtWidgets import QApplication
+    from aedesgen.interfaz.app import VentanaAedesGen
+
+    app = QApplication.instance() or QApplication([])
+    ventana = VentanaAedesGen()
+    ventana.combo_seleccion.setCurrentIndex(ventana.combo_seleccion.findData("ruleta"))
+    ventana.combo_cruza.setCurrentIndex(ventana.combo_cruza.findData("aritmetica"))
+    ventana.combo_mutacion.setCurrentIndex(ventana.combo_mutacion.findData("uniforme"))
+    ventana.spin_pc.setValue(0.8)
+    ventana.spin_pm.setValue(0.1)
+    ventana.spin_elite.setValue(3)
+    assert not ventana.spin_k.isEnabled() and not ventana.spin_alpha.isEnabled()
+    assert not ventana.spin_sigma.isEnabled()
+    p = ventana.leer_configuracion().a_parametros_ag()
+    assert (p.seleccion, p.cruza, p.mutacion) == ("ruleta", "aritmetica", "uniforme")
+    assert (p.prob_cruza, p.prob_mutacion, p.elitismo) == (0.8, 0.1, 3)
+    ventana.close()
+    app.processEvents()
