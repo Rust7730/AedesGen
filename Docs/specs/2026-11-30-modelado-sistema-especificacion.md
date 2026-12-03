@@ -275,3 +275,11 @@ El traslado que queda es el necesario para cruzar calles ya fumigadas. Resultado
 (mejor cobertura por tamaño de flota, mismas condiciones): 1 unidad 24.7 % → 30.5 %,
 2 unidades 42.9 % → 47.3 %, 3 unidades 55.5 % → 54.2 % con 3 L menos; los tanques se vacían
 completos en lugar de quedar con litros sin usar.
+
+**Anticipación de un paso.** Entre las calles pendientes de una esquina se suma
+`PESO_CONTINUIDAD = 1.0` a la que deja otra calle pendiente para seguir. La unidad barre tramos
+continuos y deja las calles «punta» (de las que solo se sale regresando) para cuando le quedan de
+paso. En la colonia urbana las vueltas en U bajaron de 15 a 6 (dos corridas) y la cobertura subió
+1–2 puntos. Las que quedan son necesarias: en callejones (Tuxtla tiene 24) o cuando regresar
+100 m por la misma calle es más corto que rodear la manzana (300 m); ese regreso es traslado y no
+vuelve a rociar.
