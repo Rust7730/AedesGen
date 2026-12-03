@@ -151,3 +151,27 @@ def test_analisis_sensibilidad_kappa_lambda_y_pesos():
     for s in sens:
         assert len(s.mejores_f) == 2
         assert all(0.0 <= f <= 1.0 for f in s.mejores_f)
+
+
+@pytest.mark.kg("top3_distintos", "linea_base_aleatoria")
+def test_top3_con_rutas_distintas_y_busqueda_aleatoria_con_mismo_presupuesto():
+    from aedesgen.ag import firma_rutas
+
+    esc, lim, params_sim, params_apt = _setup_rapido()
+    cfg = ParametrosAG(poblacion=10, max_generaciones=5, paciencia_paro=10, semilla=5)
+    res = ejecutar_ag(esc, lim, params_sim, params_apt, cfg)
+
+    # Presupuesto de evaluaciones = población × generaciones ejecutadas
+    assert res.evaluaciones == cfg.poblacion * res.generaciones_ejecutadas
+
+    # El top 3 son estrategias con rutas distintas, ordenadas por aptitud
+    firmas = [firma_rutas(est) for _, _, est, _ in res.top3]
+    assert len(res.top3) == 3
+    assert len(set(firmas)) == len(firmas)
+    fs = [ev.f for _, ev, _, _ in res.top3]
+    assert fs == sorted(fs, reverse=True)
+    assert res.mejor_eval.f == pytest.approx(max(r.mejor_f for r in res.historial))
+
+    # La búsqueda aleatoria recibe exactamente el mismo número de evaluaciones que el AG
+    lb = evaluar_linea_base_aleatoria(esc, lim, params_sim, params_apt, resultado_ag=res)
+    assert f"({res.evaluaciones} evaluaciones)" in lb.nombre

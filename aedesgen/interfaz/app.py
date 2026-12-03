@@ -212,6 +212,7 @@ class VentanaAedesGen(QMainWindow):
             f"Escenario: {esc.nombre}",
             f"Pesos efectivos: {esc.mapa_riesgo.pesos_efectivos}",
             f"Etiqueta: q ∈ [{cfg.q_min:.2f}, {cfg.q_max:.2f}] L/km | κ = {cfg.kappa:.1f} m²/(L·s)",
+            f"Evaluaciones del AG: {res.evaluaciones}",
             f"Generaciones: {res.generaciones_ejecutadas} ({res.motivo_paro}) | Semilla: {res.semilla}",
             "",
         ]

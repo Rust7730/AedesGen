@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -27,6 +27,9 @@ from aedesgen.simulador.concentracion import (
     ResultadoSimulacion,
     simular_concentracion,
 )
+
+if TYPE_CHECKING:
+    from aedesgen.ag.algoritmo import ResultadoAG
 
 
 @dataclass
@@ -142,8 +145,16 @@ def evaluar_linea_base_aleatoria(
     params_apt: ParametrosAptitud,
     n_muestras: int = 20,
     semilla: int = 0,
+    resultado_ag: "ResultadoAG | None" = None,
 ) -> ResultadoLineaBase:
-    """Línea base 2: muestreo uniforme de ``n_muestras`` cromosomas en X sin evolución."""
+    """Línea base 2: búsqueda aleatoria pura (cromosomas uniformes en X, sin evolución).
+
+    Para que la comparación con el AG sea justa, la búsqueda aleatoria debe usar el mismo
+    presupuesto de evaluaciones. Si se pasa ``resultado_ag``, ``n_muestras`` se reemplaza por
+    ``resultado_ag.evaluaciones`` (población × generaciones ejecutadas).
+    """
+    if resultado_ag is not None:
+        n_muestras = int(resultado_ag.evaluaciones)
     if n_muestras < 1:
         raise ValueError("n_muestras debe ser >= 1.")
     rng = np.random.default_rng(semilla)
@@ -155,7 +166,7 @@ def evaluar_linea_base_aleatoria(
         ev, est, sim = evaluar_cromosoma(x, escenario, limites, params_sim, params_apt)
         if mejor is None or ev.f > mejor.evaluacion.f:
             mejor = ResultadoLineaBase(
-                nombre="Rutas aleatorias", evaluacion=ev, estrategia=est, sim=sim
+                nombre=f"Búsqueda aleatoria ({n_muestras} evaluaciones)", evaluacion=ev, estrategia=est, sim=sim
             )
 
     assert mejor is not None
