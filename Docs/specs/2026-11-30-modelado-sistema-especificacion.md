@@ -135,3 +135,19 @@ Para alinear §14 (Validación) con §16 (`pytest`: *"Pruebas del simulador, del
 2. **Caso borde sin exposición:** cuando $\sum_c E_c + E_{\text{fuga}} = 0$, el cálculo retorna $D = 0$, $\hat{E} = 0$ y $f = 0$ sin `ZeroDivisionError` ni `NaN`.
 3. **Monotonicidad e invarianza de escala de $P$:** violar cualquiera de $V_{\text{tanque}}$, $Q_{\max}$ o $B$ produce estrictamente $P < 1$; multiplicar $K$ y $B$ por una constante positiva (cambio de moneda) no altera $v_K$, $P$ ni $f$.
 4. **Frontera abierta en $D$:** el químico que escapa por el borde incrementa $D$ exactamente igual que si se hubiera quedado en una celda interior con $R_c = 0$.
+
+---
+
+## 9. Correcciones de la revisión del 2026-12-02
+
+| # | Problema | Corrección |
+|---|---|---|
+| 1 | κ y el rango de dosis $q$ se fijaban por separado ($\kappa = 1$ en el simulador y $500$ en la interfaz). Con $\kappa = 500$ cualquier ruta aleatoria eliminaba ≈ 98 % del riesgo y el AG solo minimizaba costo | `EtiquetaInsecticida` es la fuente única: $q_{\text{etiqueta}} = \text{tasa}_{\text{L/ha}} \cdot \text{ancho}_{\text{m}} / 10$ [L/km], $q \in [0.5, 1.5] \cdot q_{\text{etiqueta}}$ y $\kappa$ = `calibrar_kappa`(tasa / 10 000 L/m², mortalidad de etiqueta) |
+| 2 | El top 3 podía repetir el mismo individuo | Archivo de toda la corrida indexado por la firma de rutas (calles recorridas por unidad); el top 3 son las 3 mejores firmas distintas |
+| 3 | `esquina_mas_cercana` ordenaba todos los nodos en cada llamada | Índice vectorizado precalculado por grafo (NumPy), con el mismo desempate determinista por `str(id)` |
+| 4 | La búsqueda aleatoria usaba 20 evaluaciones contra miles del AG | `ResultadoAG.evaluaciones` registra el presupuesto; `evaluar_linea_base_aleatoria(..., resultado_ag=res)` usa exactamente ese número |
+
+**SUPUESTO vigente:** etiqueta con tasa = 0.2 L/ha, ancho de franja = 50 m y mortalidad de etiqueta = 90 % ($q_{\text{etiqueta}} = 1$ L/km, $\kappa \approx 190$ m²/(L·s) con $\lambda = 1/600$ s⁻¹ y $\Delta t = 10$ s). Debe sustituirse por la etiqueta del producto real.
+
+**Pendiente:** en la colonia sintética (400 m × 400 m) la mediana de $\hat{E}$ de rutas aleatorias sigue en ≈ 0.73, porque una sola unidad alcanza casi toda la zona. Para mostrar la competencia entre objetivos se necesita un escenario de al menos 1 km × 1 km con zonas de riesgo separadas.
+
