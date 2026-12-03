@@ -226,7 +226,12 @@ def test_umbral_de_rociado_separa_traslado_de_fumigacion():
                            h_ini=0.0, h_fin=900.0)
     base = np.array([1.0, 0.0, 0.0, 0.0, 2.0, 0.6, 0.8, 0.0, 0.0])
     todo = decodificar_cromosoma(base, esc.grafo, lim, riesgos)
-    assert all(t.rocia for t in todo.rutas[0].tramos)
+    # Con umbral 0 se rocía toda calle en su primera pasada; las repetidas son traslado
+    vistas = set()
+    for t in todo.rutas[0].tramos:
+        calle = frozenset((t.u, t.v))
+        assert t.rocia == (calle not in vistas)
+        vistas.add(calle)
 
     umbral = float(np.median(list(riesgos.values())))
     selectivo = base.copy()
@@ -234,8 +239,13 @@ def test_umbral_de_rociado_separa_traslado_de_fumigacion():
     est = decodificar_cromosoma(selectivo, esc.grafo, lim, riesgos)
     tramos = est.rutas[0].tramos
     assert any(t.rocia for t in tramos) and any(not t.rocia for t in tramos)
+    ya_rociadas = set()
     for t in tramos:
-        assert t.rocia == (t.riesgo_medio >= umbral)
+        calle = frozenset((t.u, t.v))
+        # Se rocía si supera el umbral y nadie la ha fumigado antes en la jornada
+        assert t.rocia == (t.riesgo_medio >= umbral and calle not in ya_rociadas)
+        if t.rocia:
+            ya_rociadas.add(calle)
         assert t.litros_depositados == pytest.approx(2.0 * t.longitud_km if t.rocia else 0.0)
     # El traslado cuenta kilómetros pero no insecticida
     assert est.longitud_total_km > est.rutas[0].longitud_rociada_km

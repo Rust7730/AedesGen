@@ -290,6 +290,8 @@ def decodificar_cromosoma(
 
     - ``riesgo_aristas`` es R̄(e) por arista (ver :func:`riesgo_por_arista`); si no se da,
       todas las calles tienen riesgo 0 y solo se rocían con umbral 0.
+    - Una calle ya fumigada (por cualquier unidad) no se vuelve a rociar: si la ruta pasa
+      otra vez por ella, ese tramo es traslado. Así no hay doble dosis en la misma jornada.
     - El conteo de calles visitadas (``visitas_compartidas``) se comparte entre todas las
       unidades activas para coordinar la flota y evitar duplicar fumigación sobre la misma calle.
     - Si se pasa ``v_tanque`` (> 0), cada unidad lleva su inventario de tanque físico y deja
@@ -306,6 +308,8 @@ def decodificar_cromosoma(
 
     # Conteo compartido entre unidades activas para coordinar cobertura y evitar duplicación
     visitas_compartidas: dict[frozenset, int] = {}
+    # Calles ya fumigadas por cualquier unidad: una segunda pasada solo es traslado (sin doble dosis)
+    calles_rociadas: set[frozenset] = set()
 
     rutas: list[RutaUnidad] = []
     for k in range(limites.U):
@@ -362,7 +366,8 @@ def decodificar_cromosoma(
                 break
 
             riesgo_e = float(riesgos.get(arista, 0.0))
-            quiere_rociar = riesgo_e >= umbral
+            clave_calle = frozenset((u, v))
+            quiere_rociar = riesgo_e >= umbral and clave_calle not in calles_rociadas
             if quiere_rociar and tanque_restante > 1e-9:
                 litros_req = qk * longitud_km
                 litros_dep = min(litros_req, tanque_restante)
@@ -390,7 +395,8 @@ def decodificar_cromosoma(
                     riesgo_medio=riesgo_e,
                 )
             )
-            clave_calle = frozenset((u, v))
+            if rocia:
+                calles_rociadas.add(clave_calle)
             visitas_compartidas[clave_calle] = visitas_compartidas.get(clave_calle, 0) + 1
             nodo_anterior, nodo_actual = u, v
             t_actual += dt_tramo
