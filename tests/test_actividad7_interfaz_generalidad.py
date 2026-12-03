@@ -301,3 +301,52 @@ def test_grafica_por_celda_cierra_el_balance_y_responde_al_clic():
     vista.limpiar_celdas()
     assert vista.panel_celda.balances == []
     vista.close()
+
+
+def test_interfaz_recalcula_escenario_al_cambiar_limites_y_explora_flota():
+    from PySide6.QtWidgets import QApplication
+    from aedesgen.interfaz.app import VentanaAedesGen
+
+    app = QApplication.instance() or QApplication([])
+    ventana = VentanaAedesGen()
+    ventana.combo_ciudad.setCurrentIndex(3)  # colonia compacta (rápida)
+    ventana.spin_pob.setValue(8)
+    ventana.spin_gen.setValue(3)
+    ventana.ejecutar_optimizacion()
+    res = ventana.ultimo_resultado
+    assert res.planes and ventana.ultimo_analisis is not None
+
+    # Meta imposible: el aviso cambia sin volver a correr el AG
+    ventana.spin_E_min.setValue(99.0)
+    ventana.reevaluar_escenario()
+    assert ventana.ultimo_diagnostico.estado == "insuficiente"
+    assert "meta 99 %" in ventana.kpi_riesgo.lbl_detalle.text()
+    assert ventana.ultimo_resultado is res  # no se volvió a optimizar
+
+    # Presupuesto menor a una unidad: infactible al instante
+    ventana.spin_B.setValue(500.0)
+    ventana.reevaluar_escenario()
+    assert ventana.ultimo_diagnostico.estado == "infactible"
+    ventana.spin_B.setValue(4500.0)
+    ventana.spin_E_min.setValue(0.0)
+    ventana.reevaluar_escenario()
+    assert ventana.ultimo_diagnostico.estado == "cumple"
+    assert ventana.vista_sim.combo_plan.itemText(0).startswith("Plan del escenario")
+
+    # Un parámetro del modelo invalida los resultados en lugar de recalcularlos mal
+    ventana.spin_franja.setValue(40.0)
+    assert ventana.reevaluar_escenario() is None
+    assert "Cambiaste franja" in ventana.lbl_diagnostico.text()
+    ventana.spin_franja.setValue(ConfiguracionInterfaz().ancho_franja_m)
+
+    # Explorar flota con hasta 2 unidades llena la tabla y permite ver un plan hipotético
+    ventana.spin_U.setValue(2)
+    ventana.iniciar_exploracion_flota()
+    assert not ventana._panel_config.isEnabled()  # parámetros bloqueados mientras corre
+    ventana.esperar_exploracion()
+    assert ventana._panel_config.isEnabled()
+    assert ventana.tabla_flota.rowCount() == 2
+    ventana.ver_opcion_flota(1)
+    assert ventana.vista_sim.combo_plan.currentText().startswith("Hipotético")
+    ventana.close()
+    app.processEvents()

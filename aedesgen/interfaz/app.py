@@ -15,14 +15,16 @@ se congela durante la corrida.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import sys
 import tempfile
 import time
 
 import numpy as np
-from PySide6.QtCore import QThread, Qt, Signal
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+from matplotlib.figure import Figure
+from PySide6.QtCore import QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -51,7 +53,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from aedesgen.ag import ResultadoAG, ejecutar_ag
+from aedesgen.ag import (
+    AnalisisEscenario,
+    PlanEvaluado,
+    ResultadoAG,
+    analizar_escenario,
+    decodificar_plan,
+    ejecutar_ag,
+    explorar_flota,
+)
 from aedesgen.aptitud import DiagnosticoPlan, EvaluacionObjetivos, diagnosticar_plan
 from aedesgen.datos import (
     EscenarioCiudad,
@@ -200,6 +210,9 @@ def calcular_corrida(
 ) -> PaqueteResultado:
     """Corre el AG, diagnostica el plan y genera las gráficas (sin tocar widgets)."""
     t0 = time.perf_counter()
+    if abs(cfg.dx - esc.rejilla.dx) > 1e-9:
+        # Un mapa editado o cargado conserva su rejilla: la física debe usar ese mismo Δx
+        cfg = replace(cfg, dx=esc.rejilla.dx)
     lim = cfg.a_limites_cromosoma(esc.rejilla)
     p_sim = cfg.a_parametros_simulador()
     p_apt = cfg.a_parametros_aptitud()
@@ -251,6 +264,38 @@ class HiloOptimizacion(QThread):
         try:
             self.terminado.emit(calcular_corrida(self.esc, self.cfg, al_terminar))
         except Exception as exc:  # se muestra en la ventana en vez de cerrar la app
+            self.fallo.emit(f"{type(exc).__name__}: {exc}")
+
+
+class HiloExploracion(QThread):
+    """Corre el AG con 1, 2, …, U unidades (sin topes) para el análisis de presupuesto y flota."""
+
+    avance = Signal(int, int)
+    terminado = Signal(object)
+    fallo = Signal(str)
+
+    def __init__(self, paquete: "PaqueteResultado", U_max: int) -> None:
+        super().__init__()
+        self.paquete = paquete
+        self.U_max = U_max
+        self._detener = False
+
+    def detener(self) -> None:
+        self._detener = True
+
+    def run(self) -> None:  # noqa: D401 (API de Qt)
+        p = self.paquete
+
+        def al_avanzar(n, total):
+            self.avance.emit(n, total)
+            return not self._detener
+
+        try:
+            planes = explorar_flota(
+                p.escenario, p.limites, p.params_sim, p.params_apt, self.U_max, al_avanzar=al_avanzar
+            )
+            self.terminado.emit(planes)
+        except Exception as exc:
             self.fallo.emit(f"{type(exc).__name__}: {exc}")
 
 
@@ -306,7 +351,10 @@ class VentanaAedesGen(QMainWindow):
         self.ultimo_paquete: PaqueteResultado | None = None
         self._planes: list[tuple[str, EstrategiaDecodificada]] = []
         self._hilo: HiloOptimizacion | None = None
+        self._hilo_flota: HiloExploracion | None = None
         self._ms_por_eval = _MS_POR_EVAL_INICIAL
+        self._planes_exploracion: list[PlanEvaluado] = []
+        self.ultimo_analisis: AnalisisEscenario | None = None
 
         cfg_def = ConfiguracionInterfaz()
 
@@ -387,6 +435,12 @@ class VentanaAedesGen(QMainWindow):
         self.spin_franja = self._dbl(5.0, 300.0, cfg_def.ancho_franja_m, 5.0, " m")
         fi.addRow("Dosis de etiqueta", self.spin_tasa)
         fi.addRow("Ancho de franja", self.spin_franja)
+        self.lbl_franja = QLabel(" ")
+        self.lbl_franja.setObjectName("nota")
+        self.lbl_franja.setWordWrap(True)
+        fi.addRow(self.lbl_franja)
+        self.spin_franja.setToolTip("Ancho que cubre la nube de un equipo ULV; las etiquetas usan 30–100 m.")
+        self.spin_franja.valueChanged.connect(lambda _v: self._revisar_franja())
         lay_lat.addWidget(g_ins)
 
         # 4. Operación y límites
@@ -444,6 +498,7 @@ class VentanaAedesGen(QMainWindow):
         scroll_lat.setWidget(lateral)
         scroll_lat.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll_lat.setMinimumWidth(410)
+        self._panel_config = scroll_lat
 
         # Acciones fijas al pie de la barra lateral
         pie = QWidget()
@@ -509,6 +564,54 @@ class VentanaAedesGen(QMainWindow):
         self.vista_sim = VistaSimulacion()
         self.vista_sim.plan_cambiado.connect(self._on_plan_cambiado)
         self.tabs.addTab(self.vista_sim, "Simulación de la jornada")
+
+        # Pestaña Presupuesto y flota («¿qué pasaría si…?»)
+        panel_flota = QWidget()
+        lay_flota = QVBoxLayout(panel_flota)
+        self.lbl_flota_resumen = QLabel("Optimiza las rutas para ver cuánto presupuesto y cuántas unidades hacen falta.")
+        self.lbl_flota_resumen.setWordWrap(True)
+        self.lbl_flota_resumen.setTextFormat(Qt.TextFormat.RichText)
+        self.lbl_flota_resumen.setStyleSheet(
+            "background: #f0fdfa; border: 1px solid #99f6e4; border-radius: 8px; padding: 10px; font-size: 10.5pt;"
+        )
+        nota_flota = QLabel(
+            "Cambia el presupuesto, el insecticida máximo, la meta o las unidades disponibles en la barra "
+            "lateral: el plan, el aviso y los indicadores se recalculan al instante con los planes que el AG "
+            "ya evaluó. Doble clic en una fila para ver ese plan en la simulación."
+        )
+        nota_flota.setObjectName("nota")
+        nota_flota.setWordWrap(True)
+        self.tabla_flota = QTableWidget(0, 7)
+        self.tabla_flota.setHorizontalHeaderLabels(
+            ["Unidades disponibles", "Usa", "Riesgo cubierto", "Insecticida", "Costo", "¿Alcanza el dinero?", "¿Cumple la meta?"]
+        )
+        self.tabla_flota.verticalHeader().setVisible(False)
+        self.tabla_flota.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.tabla_flota.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.tabla_flota.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.tabla_flota.cellDoubleClicked.connect(lambda fila, _c: self.ver_opcion_flota(fila))
+        self.fig_flota = Figure(figsize=(6, 2.6), dpi=96)
+        self.canvas_flota = FigureCanvasQTAgg(self.fig_flota)
+        self.canvas_flota.setMinimumHeight(220)
+        fila_btn = QHBoxLayout()
+        self.btn_explorar = QPushButton("Explorar flota de 1 a N unidades")
+        self.btn_explorar.setToolTip(
+            "Corre el AG con 1, 2, … unidades sin tope de presupuesto ni de insecticida para conocer "
+            "la mejor cobertura de cada tamaño de flota y su costo."
+        )
+        self.btn_explorar.clicked.connect(lambda _c=False: self.iniciar_exploracion_flota())
+        self.btn_optimizar_escenario = QPushButton("Optimizar de nuevo con estos valores")
+        self.btn_optimizar_escenario.clicked.connect(lambda _c=False: self.iniciar_optimizacion())
+        fila_btn.addWidget(self.btn_explorar)
+        fila_btn.addWidget(self.btn_optimizar_escenario)
+        fila_btn.addStretch(1)
+        lay_flota.addWidget(self.lbl_flota_resumen)
+        lay_flota.addWidget(nota_flota)
+        lay_flota.addLayout(fila_btn)
+        lay_flota.addWidget(self.canvas_flota, stretch=2)
+        lay_flota.addWidget(self.tabla_flota, stretch=2)
+        self.tab_flota = panel_flota
+        self.tabs.addTab(panel_flota, "Presupuesto y flota")
 
         # Pestaña Evolución del AG (gráficas)
         panel_graf = QWidget()
@@ -600,7 +703,21 @@ class VentanaAedesGen(QMainWindow):
 
         for sb in (self.spin_pob, self.spin_gen):
             sb.valueChanged.connect(lambda _v: self._actualizar_estimacion())
+        # Límites de la jornada: se recalculan al instante con los planes ya evaluados
+        self._timer_escenario = QTimer(self)
+        self._timer_escenario.setSingleShot(True)
+        self._timer_escenario.setInterval(250)
+        self._timer_escenario.timeout.connect(self.reevaluar_escenario)
+        for sb in (self.spin_B, self.spin_Qmax, self.spin_E_min, self.spin_U):
+            sb.valueChanged.connect(lambda _v: self._timer_escenario.start())
+        self.spin_U.valueChanged.connect(lambda _v: self._actualizar_texto_explorar())
+        # Parámetros del modelo: cambiarlos invalida los resultados mostrados
+        for sb in (self.spin_w_rio, self.spin_w_agua, self.spin_w_pob, self.spin_w_cria, self.spin_tasa,
+                   self.spin_franja, self.spin_v, self.spin_tanque, self.spin_dx, self.spin_dt, self.spin_ell):
+            sb.valueChanged.connect(lambda _v: self._timer_escenario.start())
         self._actualizar_estimacion()
+        self._actualizar_texto_explorar()
+        self._revisar_franja()
         self._limpiar_kpis()
 
     # ------------------------------------------------------------------ utilidades de widgets
@@ -633,6 +750,8 @@ class VentanaAedesGen(QMainWindow):
         self.escenario_personalizado = False
         self.escenario_actual = None
         self.lbl_zona.setText(" ")
+        if self.ultimo_paquete is not None:
+            self._timer_escenario.start()
 
     def _actualizar_estimacion(self) -> None:
         n = self.spin_pob.value() * self.spin_gen.value()
@@ -687,6 +806,8 @@ class VentanaAedesGen(QMainWindow):
             f"{n} {w:.2f}" for n, w in zip(nombres, mr.pesos_efectivos) if w > 0.0
         )
         texto = f"Pesos usados: {efectivos or 'mapa cargado directamente'}."
+        if self.escenario_personalizado:
+            texto += " Este mapa fue editado o cargado: los pesos no se vuelven a aplicar hasta que elijas otra vez la zona."
         if faltan:
             texto += f" Sin datos de {', '.join(faltan)} en esta zona."
         self.lbl_pesos_efectivos.setText(texto)
@@ -854,12 +975,18 @@ class VentanaAedesGen(QMainWindow):
             self, "Seleccionar archivo de calles reales", "", "Mapas (*.graphml *.geojson *.json)"
         )
         if ruta:
-            self.cargar_archivo_calles(Path(ruta))
+            try:
+                self.cargar_archivo_calles(Path(ruta))
+            except Exception as exc:
+                self._mostrar_error(f"No se pudo cargar el archivo de calles: {exc}")
 
     def _dialogo_cargar_csv(self) -> None:
         ruta, _ = QFileDialog.getOpenFileName(self, "Seleccionar CSV de riesgo o focos", "", "CSV (*.csv)")
         if ruta:
-            self.cargar_archivo_csv(Path(ruta))
+            try:
+                self.cargar_archivo_csv(Path(ruta))
+            except Exception as exc:
+                self._mostrar_error(f"No se pudo aplicar el CSV: {exc}")
 
     def _dialogo_exportar_rejilla(self) -> None:
         ruta, _ = QFileDialog.getSaveFileName(self, "Guardar rejilla", "rejilla_riesgo.csv", "CSV (*.csv)")
@@ -884,8 +1011,7 @@ class VentanaAedesGen(QMainWindow):
             self._mostrar_error(f"Revisa los parámetros: {exc}")
             return
         self.vista_sim.pausar()
-        self.btn_ejecutar.setEnabled(False)
-        self.btn_detener.setEnabled(True)
+        self._bloquear_controles(True)
         self.barra_avance.setRange(0, cfg.max_generaciones)
         self.barra_avance.setValue(0)
         self.barra_avance.setFormat("Generación 0 de %m")
@@ -898,10 +1024,11 @@ class VentanaAedesGen(QMainWindow):
         self._hilo.start()
 
     def detener_optimizacion(self) -> None:
-        if self._hilo is not None:
-            self._hilo.detener()
-            self.btn_detener.setEnabled(False)
-            self.barra_avance.setFormat("Deteniendo…")
+        for hilo in (self._hilo, self._hilo_flota):
+            if hilo is not None:
+                hilo.detener()
+        self.btn_detener.setEnabled(False)
+        self.barra_avance.setFormat("Deteniendo…")
 
     def esperar_optimizacion(self, timeout_s: float = 600.0) -> None:
         """Espera a que termine la corrida en segundo plano (uso en pruebas y scripts)."""
@@ -929,8 +1056,7 @@ class VentanaAedesGen(QMainWindow):
         if self._hilo is not None:
             self._hilo.wait()
         self._hilo = None
-        self.btn_ejecutar.setEnabled(True)
-        self.btn_detener.setEnabled(False)
+        self._bloquear_controles(False)
 
     def _mostrar_error(self, mensaje: str) -> None:
         self._estilo_diagnostico("infactible")
@@ -1001,6 +1127,15 @@ class VentanaAedesGen(QMainWindow):
         if paquete.salidas_top3.get("curvas"):
             self._mostrar_imagen(self.lbl_img_conc, paquete.salidas_top3["curvas"][0])
 
+        self._planes_exploracion = []
+        self.spin_U.blockSignals(True)
+        self.spin_U.setValue(cfg.U)
+        self.spin_U.blockSignals(False)
+        analisis = analizar_escenario(res.planes, paquete.params_apt, cfg.U, esc)
+        self.ultimo_analisis = analisis
+        self._llenar_flota(analisis)
+        self._actualizar_texto_explorar()
+
         self.tabs.setCurrentWidget(self.vista_sim)
         self.lbl_estado.setText(f"{res.evaluaciones:,} planes evaluados.".replace(",", " "))
 
@@ -1060,6 +1195,270 @@ class VentanaAedesGen(QMainWindow):
         self.vista_sim.combo_plan.setCurrentIndex(indice)
         self.tabs.setCurrentWidget(self.vista_sim)
 
+
+    # ------------------------------------------------------------------ escenarios «¿qué pasaría si…?»
+    _CAMPOS_MODELO = (
+        ("w_rio", "peso río"), ("w_agua", "peso agua"), ("w_poblacion", "peso población"),
+        ("w_criaderos", "peso criaderos"), ("tasa_l_ha", "dosis"), ("ancho_franja_m", "franja"),
+        ("v_kmh", "velocidad"), ("V_tanque", "tanque"), ("dx", "celda Δx"), ("dt", "paso Δt"), ("ell", "alcance ℓ"),
+    )
+
+    def _cambios_de_modelo(self) -> list[str]:
+        """Parámetros que cambian las rutas o la física y obligan a volver a correr el AG."""
+        p = self.ultimo_paquete
+        if p is None:
+            return []
+        cfg = self.leer_configuracion()
+        cambios = [
+            nombre for campo, nombre in self._CAMPOS_MODELO
+            if abs(float(getattr(cfg, campo)) - float(getattr(p.cfg, campo))) > 1e-9
+            and not (campo == "dx" and abs(cfg.dx - p.escenario.rejilla.dx) < 1e-9)
+        ]
+        if self.escenario_actual is not None and self.escenario_actual is not p.escenario:
+            cambios.insert(0, "zona o mapa de riesgo")
+        elif self.escenario_actual is None:
+            cambios.insert(0, "zona")
+        return cambios
+
+    def _params_escenario(self) -> ParametrosAptitud:
+        return replace(
+            self.ultimo_paquete.params_apt,
+            B=self.spin_B.value(),
+            Q_max=self.spin_Qmax.value(),
+            E_min=self.spin_E_min.value() / 100.0,
+        )
+
+    def reevaluar_escenario(self, cargar_en_simulacion: bool = True) -> AnalisisEscenario | None:
+        """Recalcula plan, aviso, indicadores y tabla de flota con los límites actuales."""
+        p = self.ultimo_paquete
+        if p is None or (self._hilo is not None and self._hilo.isRunning()):
+            return None
+        cambios = self._cambios_de_modelo()
+        if cambios:
+            self._estilo_diagnostico("neutro")
+            self.lbl_diagnostico.setText(
+                f"i  Cambiaste {', '.join(cambios)}. Esos parámetros cambian las rutas o la simulación: "
+                "pulsa «Optimizar rutas» para recalcular. Los indicadores muestran la corrida anterior."
+            )
+            for t in (self.kpi_riesgo, self.kpi_unidades, self.kpi_insecticida, self.kpi_costo, self.kpi_aptitud):
+                t.lbl_valor.setStyleSheet("color: #94a3b8;")
+            return None
+        params = self._params_escenario()
+        U = self.spin_U.value()
+        analisis = analizar_escenario(p.res.planes + self._planes_exploracion, params, U, p.escenario)
+        self.ultimo_analisis = analisis
+        if analisis.diagnostico is None:
+            self._estilo_diagnostico("neutro")
+            self.lbl_diagnostico.setText(
+                f"i  No hay planes evaluados con hasta {U} unidades. Usa «Explorar flota» o vuelve a optimizar."
+            )
+            self._llenar_flota(analisis)
+            return analisis
+        self.ultimo_diagnostico = analisis.diagnostico
+        self._mostrar_diagnostico(analisis.diagnostico)
+        cfg_vista = replace(p.cfg, B=params.B, Q_max=params.Q_max, E_min=params.E_min, U=U)
+        self._actualizar_kpis(analisis.evaluacion_elegida, cfg_vista)
+        self._llenar_flota(analisis)
+        if cargar_en_simulacion and analisis.plan_elegido is not None:
+            est = decodificar_plan(analisis.plan_elegido, p.escenario, p.params_apt.V_tanque)
+            ev = analisis.evaluacion_elegida
+            nombre = f"Plan del escenario · {ev.n_unidades_activas} u · {100 * ev.E_hat:.0f} %"
+            if self._planes and self._planes[0][0].startswith("Plan del escenario"):
+                self._planes[0] = (nombre, est)
+            else:
+                self._planes.insert(0, (nombre, est))
+            self.vista_sim.fijar_planes([n for n, _ in self._planes])
+            self._cargar_plan_en_simulacion(0, reproducir=False)
+            self.txt_itinerario.setPlainText(generar_ruta_imprimible(est))
+        return analisis
+
+    def _llenar_flota(self, a: AnalisisEscenario) -> None:
+        params = a.params
+        meta = 100 * params.E_min
+        # Resumen en lenguaje operativo
+        if a.evaluacion_meta_minimo is not None:
+            ev = a.evaluacion_meta_minimo
+            falta = ev.K - params.B
+            estado_b = (
+                f"Tu presupuesto ({_mxn(params.B)}) <b>alcanza</b>."
+                if falta <= 0 else f"Con tu presupuesto ({_mxn(params.B)}) <b>faltan {_mxn(falta)}</b>."
+            )
+            texto = (
+                f"Para cubrir la meta de <b>{meta:.0f} %</b> hacen falta al menos <b>{_mxn(ev.K)}</b>: "
+                f"{ev.n_unidades_activas} unidad{'es' if ev.n_unidades_activas != 1 else ''}, "
+                f"{ev.Q:.1f} L de insecticida y {ev.longitud_total_km:.1f} km ({100 * ev.E_hat:.0f} % del riesgo). "
+                + estado_b
+            )
+        else:
+            mejores = [op for op in a.por_unidades if op.evaluacion is not None]
+            if mejores:
+                top = max(mejores, key=lambda op: op.evaluacion.E_hat)
+                texto = (
+                    f"Con los planes evaluados ninguna flota de hasta {a.U_max} unidades llega a la meta de "
+                    f"<b>{meta:.0f} %</b> sin pasar {params.Q_max:.0f} L de insecticida. Lo más que se cubre es "
+                    f"<b>{100 * top.evaluacion.E_hat:.0f} %</b> con {top.evaluacion.n_unidades_activas} unidades "
+                    f"({_mxn(top.evaluacion.K)})."
+                )
+            else:
+                texto = "No hay planes evaluados para este tamaño de flota."
+            texto += " Prueba «Explorar flota», sube el insecticida máximo o baja la meta."
+        self.lbl_flota_resumen.setText(texto)
+
+        # Tabla
+        self.tabla_flota.setRowCount(len(a.por_unidades))
+        for fila, op in enumerate(a.por_unidades):
+            ev = op.evaluacion
+            if ev is None:
+                valores = [str(op.n_unidades), "—", "sin planes evaluados", "—", "—", "—", "—"]
+                colores = [None] * 7
+            else:
+                cabe = op.cabe_en_presupuesto
+                cumple = ev.E_hat + 1e-12 >= params.E_min
+                valores = [
+                    str(op.n_unidades), str(ev.n_unidades_activas), f"{100 * ev.E_hat:.1f} %", f"{ev.Q:.1f} L",
+                    _mxn(ev.K), "Sí" if cabe else f"No (faltan {_mxn(ev.K - params.B)})", "Sí" if cumple else "No",
+                ]
+                colores = [None, None, None, None, None,
+                           "#15803d" if cabe else "#b91c1c", "#15803d" if cumple else "#b45309"]
+            for col, v in enumerate(valores):
+                item = QTableWidgetItem(v)
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                if colores[col]:
+                    item.setForeground(QColor(colores[col]))
+                self.tabla_flota.setItem(fila, col, item)
+
+        # Gráfica: cobertura por tamaño de flota y su costo
+        fig = self.fig_flota
+        fig.clear()
+        ax = fig.add_subplot(111)
+        ns, cob, colores_b, costos, usa = [], [], [], [], []
+        for op in a.por_unidades:
+            if op.evaluacion is None:
+                continue
+            ev = op.evaluacion
+            ns.append(op.n_unidades)
+            cob.append(100 * ev.E_hat)
+            costos.append(ev.K)
+            usa.append(ev.n_unidades_activas)
+            cumple = ev.E_hat + 1e-12 >= params.E_min
+            colores_b.append("#16a34a" if cumple and op.cabe_en_presupuesto else "#f59e0b" if cumple else "#94a3b8")
+        if ns:
+            barras = ax.bar(ns, cob, color=colores_b, width=0.6)
+            for b, k, n_d, n_u in zip(barras, costos, ns, usa):
+                etiqueta = _mxn(k) if n_u == n_d else f"{_mxn(k)}\n(usa {n_u})"
+                ax.annotate(etiqueta, (b.get_x() + b.get_width() / 2, b.get_height()), ha="center",
+                            va="bottom", fontsize=8, xytext=(0, 2), textcoords="offset points")
+        ax.axhline(meta, color="#0f766e", ls="--", lw=1.2)
+        ax.annotate(f"meta {meta:.0f} %", (0.01, meta), xycoords=("axes fraction", "data"), fontsize=8,
+                    color="#0f766e", va="bottom")
+        ax.set_xlabel("Unidades disponibles", fontsize=8.5)
+        ax.set_ylabel("Riesgo cubierto (%)", fontsize=8.5)
+        ax.set_xticks(range(1, a.U_max + 1))
+        ax.set_ylim(0, max([meta] + cob) * 1.2 + 1)
+        ax.set_title("Verde: cumple y cabe en el presupuesto · ámbar: cumple pero no cabe · gris: no cumple",
+                     fontsize=8.5)
+        ax.tick_params(labelsize=8)
+        ax.grid(axis="y", alpha=0.25)
+        fig.subplots_adjust(left=0.08, right=0.98, top=0.86, bottom=0.2)
+        self.canvas_flota.draw_idle()
+
+    def ver_opcion_flota(self, fila: int) -> None:
+        """Muestra en la simulación y en los indicadores el plan de esa fila de la tabla de flota."""
+        a, p = self.ultimo_analisis, self.ultimo_paquete
+        if a is None or p is None or not (0 <= fila < len(a.por_unidades)):
+            return
+        op = a.por_unidades[fila]
+        if op.plan is None:
+            return
+        est = decodificar_plan(op.plan, p.escenario, p.params_apt.V_tanque)
+        ev = op.evaluacion
+        nombre = f"Hipotético · {op.n_unidades} disponibles · {100 * ev.E_hat:.0f} %"
+        self._planes = [x for x in self._planes if not x[0].startswith("Hipotético")]
+        self._planes.insert(0, (nombre, est))
+        self.vista_sim.fijar_planes([n for n, _ in self._planes])
+        self._cargar_plan_en_simulacion(0, reproducir=True)
+        cfg_vista = replace(p.cfg, B=a.params.B, Q_max=a.params.Q_max, E_min=a.params.E_min, U=op.n_unidades)
+        self._actualizar_kpis(ev, cfg_vista)
+        self.txt_itinerario.setPlainText(generar_ruta_imprimible(est))
+        self.tabs.setCurrentWidget(self.vista_sim)
+
+    def _actualizar_texto_explorar(self) -> None:
+        n = self.spin_U.value()
+        segundos = n * 30 * 25 * self._ms_por_eval / 1000.0
+        self.btn_explorar.setText(f"Explorar flota de 1 a {n} unidades (~{max(1, round(segundos / 60))} min)")
+
+    def iniciar_exploracion_flota(self) -> None:
+        if self.ultimo_paquete is None:
+            self.lbl_estado.setText("Primero optimiza las rutas; la exploración usa la misma zona y parámetros.")
+            return
+        if self._cambios_de_modelo():
+            self.lbl_estado.setText("Cambiaste parámetros del modelo: vuelve a optimizar antes de explorar la flota.")
+            return
+        if (self._hilo is not None and self._hilo.isRunning()) or (
+            self._hilo_flota is not None and self._hilo_flota.isRunning()
+        ):
+            return
+        U = self.spin_U.value()
+        self._bloquear_controles(True)
+        self.barra_avance.setRange(0, U)
+        self.barra_avance.setValue(0)
+        self.barra_avance.setFormat(f"Explorando flota: 0 de {U} tamaños")
+        self._hilo_flota = HiloExploracion(self.ultimo_paquete, U)
+        self._hilo_flota.avance.connect(
+            lambda n, tot: (self.barra_avance.setValue(n),
+                            self.barra_avance.setFormat(f"Explorando flota: {n} de {tot} tamaños"))
+        )
+        self._hilo_flota.terminado.connect(self._on_flota_terminada)
+        self._hilo_flota.fallo.connect(self._on_flota_fallo)
+        self._hilo_flota.start()
+
+    def esperar_exploracion(self, timeout_s: float = 900.0) -> None:
+        app = QApplication.instance()
+        inicio = time.perf_counter()
+        while self._hilo_flota is not None and time.perf_counter() - inicio < timeout_s:
+            app.processEvents()
+            if self._hilo_flota is not None:
+                self._hilo_flota.wait(20)
+        app.processEvents()
+
+    def _on_flota_terminada(self, planes: list) -> None:
+        self._planes_exploracion.extend(planes)
+        self._fin_hilo_flota()
+        self.barra_avance.setFormat(f"Exploración lista · {len(planes):,} planes nuevos".replace(",", " "))
+        self.reevaluar_escenario()
+        self.tabs.setCurrentWidget(self.tab_flota)
+
+    def _on_flota_fallo(self, mensaje: str) -> None:
+        self._fin_hilo_flota()
+        self._mostrar_error(f"La exploración de flota falló: {mensaje}")
+
+    def _fin_hilo_flota(self) -> None:
+        if self._hilo_flota is not None:
+            self._hilo_flota.wait()
+        self._hilo_flota = None
+        self._bloquear_controles(False)
+
+    def _bloquear_controles(self, ocupado: bool) -> None:
+        """Mientras corre el AG no se puede cambiar la zona ni los parámetros (evita mezclar corridas)."""
+        self._panel_config.setEnabled(not ocupado)
+        self.btn_ejecutar.setEnabled(not ocupado)
+        self.btn_detener.setEnabled(ocupado)
+        self.btn_explorar.setEnabled(not ocupado)
+        self.btn_optimizar_escenario.setEnabled(not ocupado)
+        self.btn_exportar.setEnabled(not ocupado)
+        self.btn_video.setEnabled(not ocupado)
+
+    def _revisar_franja(self) -> None:
+        franja = self.spin_franja.value()
+        if franja < self.spin_dx.value():
+            self.lbl_franja.setText(
+                f"⚠ Una franja de {franja:.0f} m es menor que una celda ({self.spin_dx.value():.0f} m): la nube "
+                "casi no se extiende. Revisa la etiqueta (los equipos ULV suelen cubrir 30–100 m)."
+            )
+            self.lbl_franja.setStyleSheet("color: #b45309; font-size: 9pt;")
+        else:
+            self.lbl_franja.setText(" ")
+
     # ------------------------------------------------------------------ exportación
     def exportar_resultados(self, directorio: Path, generar_video: bool = False) -> Path | None:
         """Exporta gráficas, CSV, itinerario y rejilla de la última corrida (sin volver a correr)."""
@@ -1115,9 +1514,10 @@ class VentanaAedesGen(QMainWindow):
             )
 
     def closeEvent(self, evento) -> None:  # noqa: N802 (API de Qt)
-        if self._hilo is not None and self._hilo.isRunning():
-            self._hilo.detener()
-            self._hilo.wait(5000)
+        for hilo in (self._hilo, self._hilo_flota):
+            if hilo is not None and hilo.isRunning():
+                hilo.detener()
+                hilo.wait(5000)
         self.vista_sim.pausar()
         super().closeEvent(evento)
 
