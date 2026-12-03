@@ -258,3 +258,20 @@ pasar $Q_{\max}$, su costo y si alcanzan el dinero y la meta, y el **presupuesto
 meta** (plan más barato con $\hat{E} \ge \hat{E}_{\min}$). *Explorar flota* corre el AG con 1…U
 unidades sin topes para tener planes de todos los tamaños (en Tuxtla: 3 unidades y \$4 722 para
 llegar a 50 %; con 4 se cubre 52 % y más unidades ya no mejoran con tanque de 15 L y 20 min).
+
+### 10.10 Reparación de rutas: sin vueltas innecesarias
+
+Antes la unidad decidía esquina por esquina sin ver más allá; rodeada de calles ya fumigadas
+daba vueltas hasta agotar el tiempo (en Tuxtla, 16–19 calles repetidas por unidad y hasta 6 L
+sin usar). Ahora, en cada esquina:
+
+1. el cromosoma decide solo entre calles **pendientes** (riesgo ≥ umbral y sin fumigar);
+2. si no sale ninguna, la unidad toma el **camino más corto** (Dijkstra por longitud, respetando
+   sentidos) a la calle pendiente más cercana, como traslado;
+3. si ninguna es alcanzable en el tiempo que le queda, **termina** (`motivo_fin`: horario,
+   tanque, sin_pendientes, sin_salida), lo que ahorra km y costo.
+
+El traslado que queda es el necesario para cruzar calles ya fumigadas. Resultado en Tuxtla
+(mejor cobertura por tamaño de flota, mismas condiciones): 1 unidad 24.7 % → 30.5 %,
+2 unidades 42.9 % → 47.3 %, 3 unidades 55.5 % → 54.2 % con 3 L menos; los tanques se vacían
+completos en lugar de quedar con litros sin usar.
