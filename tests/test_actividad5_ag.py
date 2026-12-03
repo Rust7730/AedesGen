@@ -288,3 +288,42 @@ def test_analisis_de_escenario_presupuesto_minimo_y_flota_monotona():
     assert coberturas == sorted(coberturas)
     # Meta imposible: no hay presupuesto que alcance
     assert analizar_escenario(res.planes, replace(pa, E_min=1.0), lim.U).presupuesto_minimo_meta is None
+
+
+def test_operadores_alternativos_respetan_su_definicion():
+    from aedesgen.ag import cruza_aritmetica, cruza_uniforme, mutacion_uniforme, seleccion_ruleta
+
+    rng = np.random.default_rng(0)
+    p1, p2 = np.array([0.0, 10.0, 4.0]), np.array([2.0, 20.0, 4.0])
+    h1, h2 = cruza_aritmetica(p1, p2, rng)
+    assert np.allclose(h1 + h2, p1 + p2)  # combinación convexa complementaria
+    assert np.all((h1 >= np.minimum(p1, p2) - 1e-12) & (h1 <= np.maximum(p1, p2) + 1e-12))
+    u1, u2 = cruza_uniforme(p1, p2, rng)
+    assert all({a, b} == {c, d} for a, b, c, d in zip(u1, u2, p1, p2))
+
+    low, high = np.zeros(1000), np.ones(1000)
+    x = np.full(1000, 0.5)
+    m = mutacion_uniforme(x, low, high, 0.2, rng)
+    cambiados = m != 0.5
+    assert 0.1 < cambiados.mean() < 0.3 and np.all((m >= 0) & (m <= 1))
+
+    f = np.array([0.0, 0.0, 1.0, 3.0])
+    elegidos = [seleccion_ruleta(f, rng) for _ in range(4000)]
+    assert 0 not in elegidos and 1 not in elegidos
+    assert abs(elegidos.count(3) / 4000 - 0.75) < 0.03
+    assert seleccion_ruleta(np.zeros(3), rng) in (0, 1, 2)
+
+
+@pytest.mark.parametrize("seleccion,cruza,mutacion", [
+    ("ruleta", "aritmetica", "uniforme"),
+    ("torneo", "uniforme", "gaussiana"),
+])
+def test_ag_corre_con_cualquier_combinacion_de_estrategias(seleccion, cruza, mutacion):
+    esc, lim, ps, pa = _setup_rapido()
+    pag = ParametrosAG(poblacion=6, k_torneo=3, elitismo=2, max_generaciones=3, paciencia_paro=3,
+                       seleccion=seleccion, cruza=cruza, mutacion=mutacion)
+    res = ejecutar_ag(esc, lim, ps, pa, pag)
+    mejores = [r.mejor_f for r in res.historial]
+    assert mejores == sorted(mejores)  # el elitismo nunca deja empeorar al mejor
+    with pytest.raises(ValueError):
+        ParametrosAG(seleccion="inexistente")

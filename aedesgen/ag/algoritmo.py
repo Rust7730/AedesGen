@@ -17,6 +17,12 @@ from aedesgen.decodificador.rutas import EstrategiaDecodificada, LimitesCromosom
 from aedesgen.simulador.concentracion import ParametrosSimulador, ResultadoSimulacion
 
 
+# Nombres visibles de las estrategias disponibles para cada etapa del AG
+SELECCIONES = {"torneo": "Torneo", "ruleta": "Ruleta (proporcional a f)"}
+CRUZAS = {"blx": "BLX-α", "aritmetica": "Aritmética", "uniforme": "Uniforme (gen a gen)"}
+MUTACIONES = {"gaussiana": "Gaussiana", "uniforme": "Uniforme (reinicio del gen)"}
+
+
 @dataclass(frozen=True)
 class ParametrosAG:
     """Hiperparámetros del algoritmo genético (§12)."""
@@ -32,6 +38,10 @@ class ParametrosAG:
     paciencia_paro: int = 30
     umbral_mejora_rel: float = 0.001  # 0.1 %
     semilla: int = 42
+    # Estrategia de cada etapa (seleccionables en la interfaz)
+    seleccion: str = "torneo"      # "torneo" | "ruleta"
+    cruza: str = "blx"             # "blx" | "aritmetica" | "uniforme"
+    mutacion: str = "gaussiana"    # "gaussiana" | "uniforme"
 
     def __post_init__(self) -> None:
         if self.poblacion < 2:
@@ -50,6 +60,12 @@ class ParametrosAG:
             raise ValueError("elitismo debe estar en [0, poblacion - 1].")
         if self.max_generaciones < 1 or self.paciencia_paro < 1:
             raise ValueError("max_generaciones y paciencia_paro deben ser >= 1.")
+        if self.seleccion not in SELECCIONES:
+            raise ValueError(f"seleccion debe ser una de {sorted(SELECCIONES)}.")
+        if self.cruza not in CRUZAS:
+            raise ValueError(f"cruza debe ser una de {sorted(CRUZAS)}.")
+        if self.mutacion not in MUTACIONES:
+            raise ValueError(f"mutacion debe ser una de {sorted(MUTACIONES)}.")
 
 
 @dataclass
@@ -181,6 +197,46 @@ def seleccion_torneo(
     return int(candidatos[ganador_local])
 
 
+def seleccion_ruleta(aptitudes: np.ndarray, rng: np.random.Generator) -> int:
+    """Selección proporcional a la aptitud: P(i) = f_i / Σ f (uniforme si todas valen 0)."""
+    f = np.clip(np.asarray(aptitudes, dtype=float), 0.0, None)
+    total = float(f.sum())
+    if total <= 0.0:
+        return int(rng.integers(len(f)))
+    return int(rng.choice(len(f), p=f / total))
+
+
+def cruza_aritmetica(
+    p1: np.ndarray, p2: np.ndarray, rng: np.random.Generator
+) -> tuple[np.ndarray, np.ndarray]:
+    """Cruza aritmética: h1 = λ·p1 + (1−λ)·p2 y h2 = (1−λ)·p1 + λ·p2, con λ ~ U(0, 1)."""
+    lam = rng.random()
+    return lam * p1 + (1.0 - lam) * p2, (1.0 - lam) * p1 + lam * p2
+
+
+def cruza_uniforme(
+    p1: np.ndarray, p2: np.ndarray, rng: np.random.Generator
+) -> tuple[np.ndarray, np.ndarray]:
+    """Cruza uniforme: cada gen se hereda de uno u otro padre con probabilidad 1/2."""
+    mascara = rng.random(p1.shape) < 0.5
+    return np.where(mascara, p1, p2), np.where(mascara, p2, p1)
+
+
+def mutacion_uniforme(
+    x: np.ndarray,
+    low: np.ndarray,
+    high: np.ndarray,
+    prob_mut: float,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Mutación uniforme: con probabilidad ``prob_mut`` el gen toma un valor nuevo al azar en su rango."""
+    hijo = x.copy()
+    mascara = rng.random(x.shape) < prob_mut
+    if np.any(mascara):
+        hijo[mascara] = rng.uniform(low[mascara], high[mascara])
+    return hijo
+
+
 def cruza_blx_alpha(
     p1: np.ndarray,
     p2: np.ndarray,
@@ -239,6 +295,29 @@ def ejecutar_ag(
     cfg = params_ag or ParametrosAG()
     rng = np.random.default_rng(cfg.semilla)
     low, high = limites.limites_vectores()
+
+    # Estrategias elegidas para cada etapa
+    if cfg.seleccion == "ruleta":
+        def seleccionar(apt):
+            return seleccion_ruleta(apt, rng)
+    else:
+        def seleccionar(apt):
+            return seleccion_torneo(apt, cfg.k_torneo, rng)
+    if cfg.cruza == "aritmetica":
+        def cruzar(a, b):
+            return cruza_aritmetica(a, b, rng)
+    elif cfg.cruza == "uniforme":
+        def cruzar(a, b):
+            return cruza_uniforme(a, b, rng)
+    else:
+        def cruzar(a, b):
+            return cruza_blx_alpha(a, b, cfg.alpha_blx, rng)
+    if cfg.mutacion == "uniforme":
+        def mutar(x):
+            return mutacion_uniforme(x, low, high, cfg.prob_mutacion, rng)
+    else:
+        def mutar(x):
+            return mutacion_gaussiana(x, low, high, cfg.prob_mutacion, cfg.sigma_rel, rng)
 
     poblacion = inicializar_poblacion(limites, cfg.poblacion, rng)
     historial: list[RegistroGeneracion] = []
@@ -328,17 +407,17 @@ def ejecutar_ag(
 
         cursor = cfg.elitismo
         while cursor < cfg.poblacion:
-            i1 = seleccion_torneo(aptitudes, cfg.k_torneo, rng)
-            i2 = seleccion_torneo(aptitudes, cfg.k_torneo, rng)
+            i1 = seleccionar(aptitudes)
+            i2 = seleccionar(aptitudes)
             p1, p2 = poblacion[i1], poblacion[i2]
 
             if rng.random() < cfg.prob_cruza:
-                h1, h2 = cruza_blx_alpha(p1, p2, cfg.alpha_blx, rng)
+                h1, h2 = cruzar(p1, p2)
             else:
                 h1, h2 = p1.copy(), p2.copy()
 
             h1 = recortar_a_rango(
-                mutacion_gaussiana(h1, low, high, cfg.prob_mutacion, cfg.sigma_rel, rng),
+                mutar(h1),
                 limites,
             )
             nueva_pob[cursor] = h1
@@ -346,7 +425,7 @@ def ejecutar_ag(
 
             if cursor < cfg.poblacion:
                 h2 = recortar_a_rango(
-                    mutacion_gaussiana(h2, low, high, cfg.prob_mutacion, cfg.sigma_rel, rng),
+                    mutar(h2),
                     limites,
                 )
                 nueva_pob[cursor] = h2
