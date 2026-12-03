@@ -309,3 +309,33 @@ def test_vaciado_fisico_del_tanque_detiene_rociado():
     assert ruta.litros_totales == pytest.approx(v_tanque, rel=1e-6)
     assert ruta.litros_totales <= v_tanque + 1e-9
     assert len(ruta.tramos) == 5
+
+
+def test_anticipacion_reduce_vueltas_en_u_en_la_cuadricula():
+    import aedesgen.decodificador.rutas as rutas
+
+    esc, riesgos = _escenario_y_riesgos()
+    lim = LimitesCromosoma(xmin=0.0, xmax=400.0, ymin=0.0, ymax=400.0, U=1,
+                           h_ini=0.0, h_fin=3600.0)
+    rng = np.random.default_rng(3)
+    low, high = lim.limites_vectores()
+
+    def vueltas(peso):
+        anterior = rutas.PESO_CONTINUIDAD
+        rutas.PESO_CONTINUIDAD = peso
+        try:
+            total = 0
+            for _ in range(30):
+                x = rng.uniform(low, high)
+                x[0] = 1.0
+                T = rutas.decodificar_cromosoma(x, esc.grafo, lim, riesgos).rutas[0].tramos
+                total += sum(1 for a, b in zip(T, T[1:]) if a.u == b.v and a.v == b.u)
+            return total
+        finally:
+            rutas.PESO_CONTINUIDAD = anterior
+
+    rng_estado = rng.bit_generator.state
+    sin = vueltas(0.0)
+    rng.bit_generator.state = rng_estado
+    con = vueltas(rutas.PESO_CONTINUIDAD)
+    assert con <= sin

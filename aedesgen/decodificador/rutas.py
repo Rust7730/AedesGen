@@ -39,6 +39,10 @@ GENES_POR_UNIDAD = 9
 NOMBRES_GENES = ("a", "x", "y", "h", "q", "w_riesgo", "w_evitar", "theta", "umbral")
 ESCALA_RIESGO = 3.0   # peso relativo del riesgo frente a repetir calles y a la dirección
 PESO_DIRECCION = 0.3  # la dirección preferida solo desempata entre calles parecidas
+# Bonificación a la calle pendiente que deja otra calle pendiente para seguir (anticipación de
+# un paso): así la unidad barre tramos continuos y no se mete primero a calles «punta» de las que
+# solo puede salir regresando por donde vino.
+PESO_CONTINUIDAD = 1.0
 
 
 @dataclass(frozen=True)
@@ -423,6 +427,13 @@ def decodificar_cromosoma(
                 camino = []
                 # Entre las calles pendientes que salen de esta esquina decide el cromosoma
                 # (riesgo, evitar repetir, dirección); max() conserva la primera en empate
+                def sigue_pendiente(e):
+                    calle = frozenset(e[:2])
+                    return any(
+                        es_pendiente(e2) and frozenset(e2[:2]) != calle
+                        for e2 in G.out_edges(e[1], keys=True)
+                    )
+
                 arista = max(
                     pendientes,
                     key=lambda e: puntaje_salida(
@@ -433,7 +444,8 @@ def decodificar_cromosoma(
                         w_r,
                         w_e,
                         theta,
-                    ),
+                    )
+                    + (PESO_CONTINUIDAD if len(pendientes) > 1 and sigue_pendiente(e) else 0.0),
                 )
             else:
                 # Reparación: sin calles pendientes aquí, va directo (camino más corto) a la
