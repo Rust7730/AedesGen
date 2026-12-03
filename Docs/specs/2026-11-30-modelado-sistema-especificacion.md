@@ -149,3 +149,51 @@ Para alinear §14 (Validación) con §16 (`pytest`: *"Pruebas del simulador, del
 | 5 | Etiqueta supuesta provisional (`0.2 L/ha`, `κ ≈ 190`) | Sustituida por la etiqueta oficial en México de **Aqua K-Othrine® EW 20** (Deltametrina 2.0 % EW, COFEPRIS `RSCO-URB-INAC-119-340-337-02`, CENAPRECE / NOM-032-SSA2-2014): tasa = `0.7 L/ha`, franja = `50 m` ($q_{\text{etiqueta}} = 3.5\text{ L/km}$, $q \in [1.75, 5.25]\text{ L/km}$), mortalidad = `90 %` $\implies \kappa \approx 54.37\text{ m}^2/(\text{L}\cdot\text{s})$; cotas de mezcla ULV 1:9 ($V_{\text{tanque}} = 40\text{ L}$, $Q_{\max} = 100\text{ L}$, $c_L = 45\text{ MXN/L}$) |
 | 6 | Mapa sintético de $400 \times 400\text{ m}$ demasiado pequeño (rutas aleatorias eliminaban ~73 % del riesgo y una sola unidad bastaba) | Se agrega el escenario urbano `construir_colonia_urbana_1km` de **$1.2 \times 1.2\text{ km}$ ($1.44\text{ km}^2$, $13 \times 13$ esquinas, $> 30\text{ km}$ de vialidad) con 3 focos de riesgo separados** (río NO, agua + población SE, criaderos + población SO). En benchmark con igual presupuesto (`1200` evaluaciones), el AG despliega $N_u = 2$ unidades y supera claramente a la búsqueda aleatoria (`f = 0.1772` vs. `0.1538`, +15.2 % con 36 % menos $Q$ y 34 % menos $K$), al barrido (`0.0718`) y a la ruta manual por el río (`0.1074`) |
 
+
+## 10. Codificación de rutas por preferencias (revisión lógica del 2026-12-02)
+
+El sistema optimiza **rutas de fumigación**; la biología del mosquito entra solo como supuestos
+declarados (mapa de riesgo y etiqueta del insecticida).
+
+### 10.1 Genes por unidad (9 genes, $U$ unidades ⇒ $9U$ genes)
+
+| Gen | Rango | Significado |
+|---|---|---|
+| $a$ | [0, 1] | Unidad activa si $a \ge 0.5$ (el AG decide cuántas unidades salen) |
+| $x, y$ | límites del mapa | Punto de salida; se ajusta a la esquina más cercana. Cada unidad sale de donde convenga |
+| $h$ | $[h_{ini}, h_{fin}]$ | Hora de salida |
+| $q$ | $[q_{min}, q_{max}]$ de la etiqueta | Dosis en L/km |
+| $w_{riesgo}$ | [0, 1] | Cuánto prefiere calles de mayor riesgo |
+| $w_{evitar}$ | [0, 1] | Cuánto evita repetir calles ya recorridas |
+| $\theta$ | $[0, 2\pi)$ | Dirección preferida del recorrido (no es viento) |
+| $umbral$ | [0, 1] | Riesgo mínimo de la calle para encender el rociado |
+
+En cada esquina la unidad elige la salida con mayor puntaje:
+$s(e) = 3\,w_{riesgo}\,\bar R(e) - w_{evitar}\,\text{visitas}(e) + 0.3\cos(\phi_e - \theta)$,
+donde $\bar R(e)$ es el riesgo medio de las celdas de la calle ponderado por longitud.
+La ruta continúa hasta $h_{fin}$ (ya no se corta a los 30 tramos; $n = 2000$ es solo tope de seguridad).
+Si $\bar R(e) \ge umbral$ la calle se fumiga con $q \cdot L_e$ litros; si no, es **traslado** (cuenta km, no insecticida).
+
+### 10.2 Costo
+
+$K = N_u\,c_{unidad} + c_{km}\,L_{total}$. El insecticida ya no entra en $K$ porque es el
+objetivo $Q$; incluirlo duplicaba el objetivo (correlación $Q$–$K$ de 0.96, ahora 0.25).
+
+### 10.3 Difusión coherente con la franja
+
+$D = \text{franja}^2\,\lambda / (16 \ln 2)$: en una vida media la nube se abre media franja.
+Con franja 50 m y $\lambda = 1/600$ s⁻¹, $D \approx 0.38$ m²/s ($r = 0.006 \le 0.25$). En la interfaz
+$D$ se calcula de la etiqueta; puede capturarse a mano solo para análisis de sensibilidad.
+
+### 10.4 Salidas tipo pizarrón
+
+- Mapa de rutas: tramo grueso = fumigando, punteado = traslado, cuadro numerado = salida,
+  hora de paso cada 15 min y leyenda con hora de salida y dosis de cada unidad.
+- Gráfica por celda (eje en HH:MM): tres celdas de la ruta 1 a horas distintas y una vecina a
+  2 celdas; cada pico es el aporte del fumigador y la caída es pérdida por degradación y difusión.
+
+### 10.5 Resultado de referencia (colonia urbana 1.2 × 1.2 km, 3 focos)
+
+Población 40, 40 generaciones (1 600 evaluaciones): el AG activa 2 de 4 unidades, ambas salen
+≈ 18:00 cerca de los focos, fumigan solo calles de riesgo y se trasladan entre focos.
+$f = 0.198$ contra 0.174 de búsqueda aleatoria con el mismo presupuesto y 0.0003 del barrido sistemático.
