@@ -92,6 +92,11 @@ def test_interfaz_pyside6_headless_ejecuta_optimizacion(tmp_path: Path):
     ventana.spin_gen.setValue(2)
     ventana.spin_semilla.setValue(11)
 
+    # Verificar señal clicked(bool) del botón sin TypeError y vista previa embebida
+    ventana.btn_ejecutar.click()
+    assert ventana.ultimo_resultado is not None
+    assert ventana.lbl_img_rutas.pixmap() is not None and not ventana.lbl_img_rutas.pixmap().isNull()
+
     res = ventana.ejecutar_optimizacion(directorio_salidas=tmp_path)
     assert res.generaciones_ejecutadas >= 1
     assert "Top #1" in ventana.txt_resumen.toPlainText()

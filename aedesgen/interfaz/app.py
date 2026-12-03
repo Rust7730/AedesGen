@@ -4,16 +4,21 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
+import tempfile
 
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QMainWindow,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QTabWidget,
     QTextEdit,
@@ -97,19 +102,45 @@ class VentanaAedesGen(QMainWindow):
         layout_izq.addLayout(form)
 
         self.btn_ejecutar = QPushButton("Ejecutar optimización AG")
-        self.btn_ejecutar.clicked.connect(self.ejecutar_optimizacion)
+        self.btn_ejecutar.clicked.connect(lambda _checked=False: self.ejecutar_optimizacion())
         layout_izq.addWidget(self.btn_ejecutar)
+
+        self.btn_exportar = QPushButton("Exportar salidas a build/salidas_gui")
+        self.btn_exportar.clicked.connect(
+            lambda _checked=False: self.ejecutar_optimizacion(Path("build/salidas_gui"))
+        )
+        layout_izq.addWidget(self.btn_exportar)
 
         self.lbl_estado = QLabel("Listo para cargar escenario.")
         layout_izq.addWidget(self.lbl_estado)
         layout_izq.addStretch(1)
 
-        # Panel derecho: pestañas de resultados e itinerario
+        # Panel derecho: pestañas de resultados, gráficas embebidas e itinerario
         self.tabs = QTabWidget()
         self.txt_resumen = QTextEdit()
         self.txt_resumen.setReadOnly(True)
         self.txt_itinerario = QTextEdit()
         self.txt_itinerario.setReadOnly(True)
+
+        # Pestaña de gráficas y mapas (Top #1 + curva de aptitud)
+        panel_graf = QWidget()
+        grid_graf = QGridLayout(panel_graf)
+        self.lbl_img_rutas = QLabel("Ejecuta el AG para ver el mapa de riesgo y rutas.")
+        self.lbl_img_expo = QLabel("Ejecuta el AG para ver el mapa de exposición.")
+        self.lbl_img_curva = QLabel("Ejecuta el AG para ver la curva de aptitud.")
+        self.lbl_img_conc = QLabel("Ejecuta el AG para ver las curvas de concentración.")
+        for lbl in (self.lbl_img_rutas, self.lbl_img_expo, self.lbl_img_curva, self.lbl_img_conc):
+            lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            lbl.setMinimumSize(280, 200)
+        grid_graf.addWidget(self.lbl_img_rutas, 0, 0)
+        grid_graf.addWidget(self.lbl_img_expo, 0, 1)
+        grid_graf.addWidget(self.lbl_img_curva, 1, 0)
+        grid_graf.addWidget(self.lbl_img_conc, 1, 1)
+        scroll_graf = QScrollArea()
+        scroll_graf.setWidgetResizable(True)
+        scroll_graf.setWidget(panel_graf)
+
+        self.tabs.addTab(scroll_graf, "Mapas y gráficas")
         self.tabs.addTab(self.txt_resumen, "Resumen y Top 3")
         self.tabs.addTab(self.txt_itinerario, "Ruta imprimible")
 
@@ -186,14 +217,45 @@ class VentanaAedesGen(QMainWindow):
         self.txt_itinerario.setPlainText(generar_ruta_imprimible(res.mejor_estrategia))
         self.lbl_estado.setText(f"Completado · Mejor f = {res.mejor_eval.f:.4f}")
 
-        if directorio_salidas is not None:
-            out = Path(directorio_salidas)
-            exportar_csv_generaciones(res.historial, out / "generaciones.csv")
-            exportar_tabla_top3(res, out / "top3.csv")
-            graficar_curva_aptitud(res.historial, out / "curva_aptitud.png")
-            generar_salidas_top3(res, esc, out / "top3")
+        # Generar vista previa de gráficas en carpeta destino (o temporal)
+        destino_valido = (
+            Path(directorio_salidas)
+            if isinstance(directorio_salidas, (str, Path))
+            else Path(tempfile.mkdtemp(prefix="aedesgen_gui_"))
+        )
+        curva_png = graficar_curva_aptitud(res.historial, destino_valido / "curva_aptitud.png")
+        salidas_top3 = generar_salidas_top3(res, esc, destino_valido / "top3")
+
+        self._mostrar_imagen(self.lbl_img_curva, curva_png)
+        if salidas_top3["rutas"]:
+            self._mostrar_imagen(self.lbl_img_rutas, salidas_top3["rutas"][0])
+        if salidas_top3["exposicion"]:
+            self._mostrar_imagen(self.lbl_img_expo, salidas_top3["exposicion"][0])
+        if salidas_top3["curvas"]:
+            self._mostrar_imagen(self.lbl_img_conc, salidas_top3["curvas"][0])
+
+        if isinstance(directorio_salidas, (str, Path)):
+            exportar_csv_generaciones(res.historial, destino_valido / "generaciones.csv")
+            exportar_tabla_top3(res, destino_valido / "top3.csv")
+            generar_ruta_imprimible(res.mejor_estrategia, destino_valido / "itinerario.txt")
+            self.lbl_estado.setText(
+                f"Exportado en {destino_valido} · Mejor f = {res.mejor_eval.f:.4f}"
+            )
 
         return res
+
+    @staticmethod
+    def _mostrar_imagen(label: QLabel, ruta_png: Path) -> None:
+        pix = QPixmap(str(ruta_png))
+        if not pix.isNull():
+            label.setPixmap(
+                pix.scaled(
+                    420,
+                    290,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            )
 
 
 def lanzar_interfaz() -> int:
