@@ -7,6 +7,8 @@ import math
 import geopandas as gpd
 import networkx as nx
 import numpy as np
+from pathlib import Path
+
 import pytest
 from shapely.geometry import LineString, Point, box
 
@@ -243,3 +245,12 @@ def test_tuxtla_real_carga_rio_sabinal_y_archivo_sin_rio_no_finge_capa_rio(tmp_p
     )
     assert esc_solo_rio.mapa_riesgo.tiene_criaderos is False
     assert esc_solo_rio.mapa_riesgo.pesos_efectivos == (1.0, 0.0, 0.0, 0.0)
+
+
+def test_csv_de_focos_fuera_de_la_zona_avisa_en_vez_de_apagar_el_mapa():
+    from aedesgen.datos import aplicar_csv_a_escenario, construir_colonia_urbana_1km
+
+    esc = construir_colonia_urbana_1km(dx=25.0)
+    # Focos de Tuxtla (lon/lat) sobre la colonia sintética: caen a kilómetros de la zona
+    with pytest.raises(ValueError, match="Ningún foco del CSV cae dentro de la zona"):
+        aplicar_csv_a_escenario(esc, Path("Datos/tuxtla_sabinal_focos.csv"))

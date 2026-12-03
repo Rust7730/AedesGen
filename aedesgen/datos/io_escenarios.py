@@ -224,6 +224,21 @@ def aplicar_csv_a_escenario(
             gdf_pts = gpd.GeoDataFrame(geometry=pts, crs="EPSG:4326").to_crs(escenario.crs)
             pts = list(gdf_pts.geometry)
 
+        # Los focos deben caer dentro de la zona (con un margen de ℓ): si no, el CSV es de otra
+        # ciudad o está en otras coordenadas y antes solo «apagaba» el mapa sin avisar.
+        dentro = [
+            rej.xmin - ell_focos <= pt.x <= rej.xmax + ell_focos
+            and rej.ymin - ell_focos <= pt.y <= rej.ymax + ell_focos
+            for pt in pts
+        ]
+        if pts and not any(dentro):
+            raise ValueError(
+                "Ningún foco del CSV cae dentro de la zona cargada: el archivo parece ser de otra "
+                "colonia o usar otras coordenadas."
+            )
+        pts = [pt for pt, ok in zip(pts, dentro) if ok]
+        pesos_pts = [w for w, ok in zip(pesos_pts, dentro) if ok]
+
         # Capa de focos ponderada con decaimiento exponencial
         X, Y = rej.centroides_xy()
         capa_focos = np.zeros(rej.shape, dtype=float)
