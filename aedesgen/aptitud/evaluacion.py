@@ -1,0 +1,205 @@
+"""Objetivos en competencia, penalización normalizada y función de aptitud (§9, §10, §11)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Iterable
+
+import numpy as np
+
+from aedesgen.datos.colonia import EscenarioCiudad
+from aedesgen.decodificador.rutas import (
+    EstrategiaDecodificada,
+    LimitesCromosoma,
+    decodificar_cromosoma,
+    rutas_a_aportes_por_paso,
+)
+from aedesgen.simulador.concentracion import (
+    ParametrosSimulador,
+    ResultadoSimulacion,
+    simular_concentracion,
+)
+
+
+@dataclass(frozen=True)
+class ParametrosAptitud:
+    """Parámetros de costo, cotas operativas y penalización (§9–§11, §15)."""
+
+    c_unidad: float = 1500.0   # MXN por unidad desplegada
+    c_km: float = 15.0         # MXN por kilómetro recorrido
+    c_L: float = 350.0         # MXN por litro de insecticida
+    Q_max: float = 40.0        # L máximos permitidos en la jornada (> 0)
+    B: float = 15000.0         # MXN de presupuesto máximo (> 0)
+    V_tanque: float = 15.0     # L de capacidad del tanque por unidad (> 0)
+    factor_penalizacion: float = 10.0
+
+    def __post_init__(self) -> None:
+        if self.Q_max <= 0.0:
+            raise ValueError("Q_max debe ser estrictamente positivo.")
+        if self.B <= 0.0:
+            raise ValueError("B (presupuesto) debe ser estrictamente positivo.")
+        if self.V_tanque <= 0.0:
+            raise ValueError("V_tanque debe ser estrictamente positivo.")
+        if self.c_unidad < 0.0 or self.c_km < 0.0 or self.c_L < 0.0:
+            raise ValueError("Los costos c_unidad, c_km y c_L no pueden ser negativos.")
+        if self.factor_penalizacion < 0.0:
+            raise ValueError("factor_penalizacion no puede ser negativo.")
+
+
+@dataclass(frozen=True)
+class EvaluacionObjetivos:
+    """Métricas de objetivos, violaciones, penalización y aptitud f ∈ [0, 1]."""
+
+    E_hat: float
+    Q: float
+    D: float
+    K: float
+    P: float
+    f: float
+    factible: bool
+    violacion_tanque: float
+    violacion_Q: float
+    violacion_K: float
+    n_unidades_activas: int
+    longitud_total_km: float
+
+
+def calcular_riesgo_eliminado(R: np.ndarray, s: np.ndarray) -> float:
+    """Calcula Ê = Σ_c R_c·(1 - s_c) / Σ_c R_c ∈ [0, 1] (§9)."""
+    suma_R = float(np.sum(R))
+    if suma_R <= 0.0:
+        raise ValueError("Σ_c R_c debe ser estrictamente positivo.")
+    mortalidad = 1.0 - s
+    e_hat = float(np.sum(R * mortalidad)) / suma_R
+    return float(np.clip(e_hat, 0.0, 1.0))
+
+
+def calcular_desperdicio(E: np.ndarray, R: np.ndarray, E_fuga: float = 0.0) -> float:
+    """Calcula D = [Σ_c E_c·(1 - R_c) + E_fuga] / [Σ_c E_c + E_fuga] ∈ [0, 1] (§7 y §9).
+
+    Si Σ_c E_c + E_fuga == 0 devuelve 0.0 sin división entre cero (§10).
+    """
+    fuga = max(0.0, float(E_fuga))
+    denom = float(np.sum(E)) + fuga
+    if denom <= 0.0:
+        return 0.0
+    numer = float(np.sum(E * (1.0 - R))) + fuga
+    return float(np.clip(numer / denom, 0.0, 1.0))
+
+
+def calcular_costo(
+    n_unidades: int,
+    longitud_total_km: float,
+    Q: float,
+    params: ParametrosAptitud,
+) -> float:
+    """Calcula K = N_u·c_unidad + c_km·Σ L_{k,km} + c_L·Q [MXN] (§9)."""
+    return (
+        int(n_unidades) * params.c_unidad
+        + params.c_km * float(longitud_total_km)
+        + params.c_L * float(Q)
+    )
+
+
+def calcular_penalizacion(
+    litros_por_unidad: Iterable[float],
+    Q: float,
+    K: float,
+    params: ParametrosAptitud,
+) -> tuple[float, float, float, float]:
+    """Calcula la penalización normalizada adimensional P ∈ (0, 1] (§10 y §11).
+
+    Violaciones relativas:
+    - v_tanque,k = max(0, (q_k·L_{k,km} - V_tanque) / V_tanque)
+    - v_Q = max(0, (Q - Q_max) / Q_max)
+    - v_K = max(0, (K - B) / B)
+    - P = 1 / [1 + 10·(Σ v_tanque,k + v_Q + v_K)]
+    """
+    v_tanque = sum(
+        max(0.0, (float(vol) - params.V_tanque) / params.V_tanque) for vol in litros_por_unidad
+    )
+    v_Q = max(0.0, (float(Q) - params.Q_max) / params.Q_max)
+    v_K = max(0.0, (float(K) - params.B) / params.B)
+    suma_v = v_tanque + v_Q + v_K
+    P = 1.0 / (1.0 + params.factor_penalizacion * suma_v)
+    return P, v_tanque, v_Q, v_K
+
+
+def evaluar_objetivos(
+    estrategia: EstrategiaDecodificada,
+    sim: ResultadoSimulacion,
+    R: np.ndarray,
+    params: ParametrosAptitud,
+) -> EvaluacionObjetivos:
+    """Evalúa Ê, Q, D, K, P y la aptitud multiplicativa f ∈ [0, 1] (§9 y §10)."""
+    rutas_activas = estrategia.rutas_activas
+    n_u = len(rutas_activas)
+    long_km = estrategia.longitud_total_km
+    Q = estrategia.insecticida_total_l
+    K = calcular_costo(n_u, long_km, Q, params)
+
+    litros_por_unidad = [r.litros_totales for r in rutas_activas]
+    P, v_tanque, v_Q, v_K = calcular_penalizacion(litros_por_unidad, Q, K, params)
+    factible = (v_tanque == 0.0) and (v_Q == 0.0) and (v_K == 0.0)
+
+    exposicion_total = float(np.sum(sim.E)) + max(0.0, float(sim.E_fuga))
+    if exposicion_total <= 0.0:
+        # Caso borde sin exposición (§10): sin división entre cero
+        D = 0.0
+        E_hat = 0.0
+        f = 0.0
+    else:
+        E_hat = calcular_riesgo_eliminado(R, sim.s)
+        D = calcular_desperdicio(sim.E, R, sim.E_fuga)
+        f = (
+            E_hat
+            * (1.0 / (1.0 + Q / params.Q_max))
+            * (1.0 / (1.0 + D))
+            * (1.0 / (1.0 + K / params.B))
+            * P
+        )
+        f = float(np.clip(f, 0.0, 1.0))
+
+    return EvaluacionObjetivos(
+        E_hat=E_hat,
+        Q=Q,
+        D=D,
+        K=K,
+        P=P,
+        f=f,
+        factible=factible,
+        violacion_tanque=v_tanque,
+        violacion_Q=v_Q,
+        violacion_K=v_K,
+        n_unidades_activas=n_u,
+        longitud_total_km=long_km,
+    )
+
+
+def evaluar_cromosoma(
+    cromosoma: np.ndarray,
+    escenario: EscenarioCiudad,
+    limites: LimitesCromosoma,
+    params_sim: ParametrosSimulador,
+    params_apt: ParametrosAptitud,
+    guardar_historial: bool = False,
+) -> tuple[EvaluacionObjetivos, EstrategiaDecodificada, ResultadoSimulacion]:
+    """Pipeline completo: cromosoma → decodificación → simulación → objetivos y aptitud."""
+    estrategia = decodificar_cromosoma(cromosoma, escenario.grafo, limites)
+    aportes, t_ini = rutas_a_aportes_por_paso(
+        estrategia=estrategia,
+        aristas_celdas=escenario.aristas_celdas,
+        shape=escenario.rejilla.shape,
+        dx=escenario.rejilla.dx,
+        dt=params_sim.dt,
+    )
+    sim = simular_concentracion(
+        shape=escenario.rejilla.shape,
+        aportes_por_paso=aportes,
+        params=params_sim,
+        t_ini=t_ini,
+        t_fin=limites.h_fin,
+        guardar_historial=guardar_historial,
+    )
+    eval_obj = evaluar_objetivos(estrategia, sim, escenario.mapa_riesgo.R, params_apt)
+    return eval_obj, estrategia, sim

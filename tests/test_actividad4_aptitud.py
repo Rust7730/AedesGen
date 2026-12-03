@@ -1,0 +1,182 @@
+"""Pruebas unitarias de la Actividad 4: objetivos, penalización normalizada y aptitud (§9–§11, §14)."""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+
+from aedesgen.aptitud import (
+    ParametrosAptitud,
+    calcular_costo,
+    calcular_desperdicio,
+    calcular_penalizacion,
+    calcular_riesgo_eliminado,
+    evaluar_cromosoma,
+    evaluar_objetivos,
+)
+from aedesgen.datos import construir_colonia_prueba_sintetica
+from aedesgen.decodificador import (
+    EstrategiaDecodificada,
+    LimitesCromosoma,
+    RutaUnidad,
+    TramoRuta,
+)
+from aedesgen.simulador import ParametrosSimulador, ResultadoSimulacion
+
+
+def _estrategia_dummy(
+    litros_por_unidad: list[float],
+    long_km_por_unidad: list[float],
+) -> EstrategiaDecodificada:
+    rutas = []
+    for k, (vol, lkm) in enumerate(zip(litros_por_unidad, long_km_por_unidad)):
+        tramos = []
+        if lkm > 0.0:
+            tramos.append(
+                TramoRuta(
+                    u=0,
+                    v=1,
+                    key=0,
+                    longitud_m=lkm * 1000.0,
+                    longitud_km=lkm,
+                    t_inicio=0.0,
+                    t_fin=lkm * 1000.0 / 4.17,
+                    litros_depositados=vol,
+                )
+            )
+        rutas.append(
+            RutaUnidad(
+                unidad_idx=k,
+                activa=True,
+                nodo_inicio=0,
+                h_inicio=0.0,
+                t_fin=100.0,
+                q_l_km=(vol / lkm) if lkm > 0.0 else 1.0,
+                tramos=tramos,
+            )
+        )
+    return EstrategiaDecodificada(rutas=rutas)
+
+
+@pytest.mark.kg("riesgo_eliminado_e", "insecticida_total_q", "costo_k", "parametros_costo")
+def test_objetivos_riesgo_eliminado_y_costo():
+    R = np.array([[0.8, 0.2], [0.0, 1.0]])
+    s = np.array([[0.5, 1.0], [1.0, 0.0]])  # mortalidad: 0.5 en R=0.8 y 1.0 en R=1.0
+    e_hat = calcular_riesgo_eliminado(R, s)
+    esperado = (0.8 * 0.5 + 1.0 * 1.0) / (0.8 + 0.2 + 1.0)
+    assert e_hat == pytest.approx(esperado)
+
+    params = ParametrosAptitud(c_unidad=1000.0, c_km=20.0, c_L=300.0)
+    K = calcular_costo(n_unidades=2, longitud_total_km=5.0, Q=10.0, params=params)
+    assert K == pytest.approx(2 * 1000.0 + 20.0 * 5.0 + 300.0 * 10.0)
+
+
+@pytest.mark.kg("desperdicio_d", "pruebas_aptitud")
+def test_desperdicio_equivalencia_efuga_con_celda_riesgo_cero():
+    """§14: la fuga por frontera abierta incrementa D igual que exposición en celda con R = 0."""
+    R = np.array([[1.0, 0.5], [0.2, 0.0]])
+    E_sin_fuga = np.array([[10.0, 4.0], [2.0, 5.0]])
+    D_celda_cero = calcular_desperdicio(E_sin_fuga, R, E_fuga=0.0)
+
+    # Mover la exposición 5.0 desde la celda (1, 1) con R=0 hacia E_fuga
+    E_con_fuga = np.array([[10.0, 4.0], [2.0, 0.0]])
+    D_con_fuga = calcular_desperdicio(E_con_fuga, R, E_fuga=5.0)
+
+    assert 0.0 <= D_con_fuga <= 1.0
+    assert D_con_fuga == pytest.approx(D_celda_cero, rel=1e-12)
+    assert D_con_fuga > calcular_desperdicio(E_con_fuga, R, E_fuga=0.0)
+
+
+@pytest.mark.kg("sin_division_cero", "desperdicio_d", "aptitud_f", "pruebas_aptitud")
+def test_caso_borde_sin_exposicion_sin_division_entre_cero():
+    """§10 y §14: si Σ E_c + E_fuga == 0 devuelve D=0, Ê=0, f=0 sin NaN ni excepción."""
+    R = np.array([[0.8, 0.4], [0.2, 0.6]])
+    E_cero = np.zeros_like(R)
+    s_uno = np.ones_like(R)
+    sim = ResultadoSimulacion(
+        C_final=E_cero, E=E_cero, E_fuga=0.0, s=s_uno, n_pasos=10, t_ini=0.0, t_max=100.0
+    )
+    est = _estrategia_dummy([0.0], [0.0])
+    params = ParametrosAptitud()
+
+    ev = evaluar_objetivos(est, sim, R, params)
+    assert ev.D == 0.0
+    assert ev.E_hat == 0.0
+    assert ev.f == 0.0
+    assert not math.isnan(ev.f)
+    assert not math.isnan(ev.D)
+
+
+@pytest.mark.kg(
+    "penalizacion_p",
+    "normalizacion_qmax_b",
+    "capacidad_tanque",
+    "conjunto_factible_f",
+    "pruebas_aptitud",
+)
+def test_penalizacion_factibilidad_monotonicidad_e_invarianza_monetaria():
+    """§14: P=1 en F; violar V_tanque, Q_max o B da P<1; P y f son invariantes a escala monetaria."""
+    params = ParametrosAptitud(
+        c_unidad=1000.0, c_km=10.0, c_L=200.0, Q_max=20.0, B=10000.0, V_tanque=10.0
+    )
+
+    # Solución factible -> P == 1
+    P_ok, vt, vq, vk = calcular_penalizacion([8.0, 7.0], Q=15.0, K=8000.0, params=params)
+    assert P_ok == pytest.approx(1.0)
+    assert (vt, vq, vk) == (0.0, 0.0, 0.0)
+
+    # Exceso del 10 % en tanque, en Q_max o en B produce exactamente v = 0.1 y P = 1/(1+1) = 0.5
+    P_tanque, vt, _, _ = calcular_penalizacion([11.0], Q=11.0, K=5000.0, params=params)
+    P_q, _, vq, _ = calcular_penalizacion([10.0, 10.0, 2.0], Q=22.0, K=5000.0, params=params)
+    P_b, _, _, vk = calcular_penalizacion([5.0], Q=5.0, K=11000.0, params=params)
+    assert vt == pytest.approx(0.1)
+    assert vq == pytest.approx(0.1)
+    assert vk == pytest.approx(0.1)
+    assert P_tanque == pytest.approx(0.5)
+    assert P_q == pytest.approx(0.5)
+    assert P_b == pytest.approx(0.5)
+
+    # Invarianza a cambio de escala monetaria (ej. multiplicar costos y B por 20)
+    escala = 20.0
+    params_usd = ParametrosAptitud(
+        c_unidad=params.c_unidad * escala,
+        c_km=params.c_km * escala,
+        c_L=params.c_L * escala,
+        Q_max=params.Q_max,
+        B=params.B * escala,
+        V_tanque=params.V_tanque,
+    )
+    P_scaled, _, _, vk_scaled = calcular_penalizacion(
+        [5.0], Q=5.0, K=11000.0 * escala, params=params_usd
+    )
+    assert vk_scaled == pytest.approx(vk)
+    assert P_scaled == pytest.approx(P_b)
+
+
+@pytest.mark.kg("aptitud_f", "espacio_busqueda_x", "conjunto_factible_f", "pruebas_aptitud")
+def test_evaluacion_end_to_end_cromosoma_rango_cero_uno():
+    """Pipeline completo A1→A3→A2→A4 produce f ∈ [0, 1] y respeta factibilidad."""
+    esc = construir_colonia_prueba_sintetica(dx=25.0)
+    lim = LimitesCromosoma(
+        xmin=0.0, xmax=400.0, ymin=0.0, ymax=400.0, U=4, n=15, h_ini=17 * 3600.0, h_fin=19 * 3600.0
+    )
+    params_sim = ParametrosSimulador(dx=25.0, D=5.0, dt=10.0, lam=1.0 / 600.0, t_cola=600.0, kappa=500.0)
+    params_apt = ParametrosAptitud(Q_max=40.0, B=15000.0, V_tanque=15.0)
+
+    rng = np.random.default_rng(123)
+    low, high = lim.limites_vectores()
+    x = rng.uniform(low, high)
+    x[0] = 0.9
+    x[3] = lim.h_ini
+
+    ev, est, sim = evaluar_cromosoma(x, esc, lim, params_sim, params_apt)
+    assert 0.0 <= ev.E_hat <= 1.0
+    assert 0.0 <= ev.D <= 1.0
+    assert 0.0 < ev.P <= 1.0
+    assert 0.0 <= ev.f <= 1.0
+    assert ev.Q == pytest.approx(est.insecticida_total_l)
+    assert ev.f > 0.0
+    assert ev.factible is (ev.P == 1.0)
+    assert sim.n_pasos > 0
