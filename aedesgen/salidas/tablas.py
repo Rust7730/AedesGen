@@ -158,7 +158,7 @@ def generar_ruta_imprimible(
         if not ruta.tramos:
             lineas.append("  (Sin tramos recorridos dentro de la ventana horaria)")
         for num, tramo in enumerate(ruta.tramos, start=1):
-            calle = tramo.nombre_calle or f"Tramo {tramo.u} -> {tramo.v}"
+            calle = tramo.nombre_calle or "Calle sin nombre"
             lineas.append(
                 f"  {num:02d}. [{formatear_hora_hhmm(tramo.t_inicio)} - "
                 f"{formatear_hora_hhmm(tramo.t_fin)}] {calle} "
