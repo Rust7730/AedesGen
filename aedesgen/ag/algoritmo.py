@@ -76,6 +76,21 @@ class ResultadoAG:
     generaciones_ejecutadas: int = 0
     motivo_paro: str = ""
     semilla: int = 42
+    evaluaciones: int = 0
+
+
+def firma_rutas(estrategia: EstrategiaDecodificada) -> tuple:
+    """Identifica una estrategia por las calles que recorre cada unidad activa.
+
+    Dos cromosomas con genes distintos pero que se decodifican en las mismas rutas tienen la
+    misma firma; así el top 3 compara estrategias reales y no genes (§13).
+    """
+    return tuple(
+        sorted(
+            tuple((str(t.u), str(t.v), int(t.key)) for t in ruta.tramos)
+            for ruta in estrategia.rutas_activas
+        )
+    )
 
 
 def inicializar_poblacion(
@@ -161,16 +176,24 @@ def ejecutar_ag(
     motivo_paro = "max_generaciones"
     evaluaciones: list[EvaluacionObjetivos] = []
     aptitudes = np.zeros(cfg.poblacion, dtype=float)
+    n_evaluaciones = 0
+    # Archivo de toda la corrida: mejor cromosoma por firma de rutas (para un top 3 distinto)
+    archivo: dict[tuple, tuple[float, np.ndarray]] = {}
 
     for gen in range(cfg.max_generaciones):
         evaluaciones = []
         aptitudes = np.empty(cfg.poblacion, dtype=float)
         for i in range(cfg.poblacion):
-            ev, _, _ = evaluar_cromosoma(
+            ev, est, _ = evaluar_cromosoma(
                 poblacion[i], escenario, limites, params_sim, params_apt, guardar_historial=False
             )
+            n_evaluaciones += 1
             evaluaciones.append(ev)
             aptitudes[i] = ev.f
+            firma = firma_rutas(est)
+            previo = archivo.get(firma)
+            if previo is None or ev.f > previo[0]:
+                archivo[firma] = (ev.f, poblacion[i].copy())
 
         orden = np.argsort(-aptitudes)
         idx_mejor = int(orden[0])
@@ -244,28 +267,21 @@ def ejecutar_ag(
 
         poblacion = nueva_pob
 
-    # Seleccionar top-3 individuos finales distintos (o hasta tamaño de población)
-    orden_final = np.argsort(-aptitudes)
+    # Top 3 de estrategias DISTINTAS (rutas diferentes) entre todo lo evaluado en la corrida
+    candidatos = sorted(archivo.values(), key=lambda par: -par[0])[:3]
     top3: list[
         tuple[np.ndarray, EvaluacionObjetivos, EstrategiaDecodificada, ResultadoSimulacion]
     ] = []
-    vistos: list[np.ndarray] = []
-    for idx in orden_final:
-        cand = poblacion[int(idx)].copy()
-        if any(np.allclose(cand, v, atol=1e-9) for v in vistos) and len(orden_final) - len(vistos) >= 3:
-            continue
+    for posicion, (_, cand) in enumerate(candidatos):
         ev, est, sim = evaluar_cromosoma(
             cand,
             escenario,
             limites,
             params_sim,
             params_apt,
-            guardar_historial=(guardar_historial_mejor and len(top3) == 0),
+            guardar_historial=(guardar_historial_mejor and posicion == 0),
         )
         top3.append((cand, ev, est, sim))
-        vistos.append(cand)
-        if len(top3) == 3:
-            break
 
     mejor_crom, mejor_eval, mejor_est, mejor_sim = top3[0]
     return ResultadoAG(
@@ -278,4 +294,5 @@ def ejecutar_ag(
         generaciones_ejecutadas=len(historial),
         motivo_paro=motivo_paro,
         semilla=cfg.semilla,
+        evaluaciones=n_evaluaciones,
     )
