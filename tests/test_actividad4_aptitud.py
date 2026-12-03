@@ -266,7 +266,8 @@ def test_diagnostico_plan_tres_estados_y_cumple_meta():
     assert ev_insuf.factible and not ev_insuf.cumple_meta
     d_insuf = diagnosticar_plan(ev_insuf, p_ok)
     assert d_insuf.estado == "insuficiente"
-    assert "solo se cubre" in d_insuf.mensaje and "meta 50 %" in d_insuf.mensaje
+    assert "Meta 50 % no alcanzada" in d_insuf.mensaje
+    assert d_insuf.limites_alcanzados == ("presupuesto B ($4 500): no alcanza otra unidad",)
 
     # 3. Infactible (presupuesto por debajo del mínimo para 1 unidad)
     p_bajo = ParametrosAptitud(c_unidad=1500.0, c_km=15.0, Q_max=25.0, B=1000.0, V_tanque=15.0, E_min=0.50)
@@ -276,3 +277,48 @@ def test_diagnostico_plan_tres_estados_y_cumple_meta():
     assert d_inf.estado == "infactible"
     assert "No es posible operar con estos límites" in d_inf.mensaje
     assert "Mínimo requerido: 1 unidad" in d_inf.mensaje
+
+
+def test_diagnostico_nombra_el_limite_de_insecticida_y_no_culpa_al_presupuesto():
+    from aedesgen.aptitud import diagnosticar_plan
+
+    R = np.array([[0.9, 0.2], [0.1, 0.8]])
+    E = np.array([[0.004, 0.001], [0.0, 0.003]])
+    sim = ResultadoSimulacion(C_final=np.zeros_like(R), E=E, E_fuga=0.0, s=np.exp(-50.0 * E),
+                              n_pasos=10, t_ini=0.0, t_max=100.0)
+    est = _estrategia_dummy([12.0, 12.5], [3.0, 3.0])  # Q = 24.5 L ≈ Qmax 25
+    p = ParametrosAptitud(c_unidad=1500.0, c_km=15.0, Q_max=25.0, B=9000.0, V_tanque=15.0, E_min=0.5)
+    ev = evaluar_objetivos(est, sim, R, p)
+    d = diagnosticar_plan(ev, p, estrategia=est)
+    assert d.estado == "insuficiente"
+    assert any("Qmax" in n for n in d.limites_alcanzados)
+    assert not any("presupuesto" in n for n in d.limites_alcanzados)
+    assert "mejor ruta posible" not in d.mensaje
+
+
+def test_diagnostico_usa_alternativas_de_la_corrida():
+    from aedesgen.aptitud import diagnosticar_plan
+
+    R = np.array([[0.9, 0.2], [0.1, 0.8]])
+    E_alto = np.array([[0.05, 0.01], [0.0, 0.04]])
+    E_bajo = np.array([[0.004, 0.001], [0.0, 0.003]])
+    mk = lambda E: ResultadoSimulacion(C_final=np.zeros_like(R), E=E, E_fuga=0.0,
+                                       s=np.exp(-50.0 * E), n_pasos=10, t_ini=0.0, t_max=100.0)
+    est = _estrategia_dummy([10.0, 10.0], [3.0, 3.0])
+    p = ParametrosAptitud(c_unidad=1500.0, c_km=15.0, Q_max=25.0, B=4500.0, V_tanque=15.0, E_min=0.5)
+    ev_bajo = evaluar_objetivos(est, mk(E_bajo), R, p)
+    ev_alto = evaluar_objetivos(est, mk(E_alto), R, p)
+
+    # El de mejor aptitud no cumple, pero otro plan de la corrida sí: el aviso es "cumple"
+    d = diagnosticar_plan(ev_bajo, p, alternativa_cumple=(ev_alto, est))
+    assert d.estado == "cumple" and d.usa_alternativa and d.evaluacion is ev_alto
+
+    # El de mejor aptitud viola límites, pero hubo un plan factible: no es "infactible"
+    p_caro = ParametrosAptitud(c_unidad=1500.0, c_km=15.0, Q_max=25.0, B=2000.0, V_tanque=15.0, E_min=0.5)
+    ev_inf = evaluar_objetivos(est, mk(E_bajo), R, p_caro)
+    assert not ev_inf.factible
+    est1 = _estrategia_dummy([10.0], [3.0])
+    ev_1u = evaluar_objetivos(est1, mk(E_bajo), R, p_caro)
+    assert ev_1u.factible
+    d2 = diagnosticar_plan(ev_inf, p_caro, alternativa_factible=(ev_1u, est1))
+    assert d2.estado == "insuficiente" and d2.usa_alternativa

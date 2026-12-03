@@ -9,6 +9,7 @@ from aedesgen.aptitud.evaluacion import (
     calcular_penalizacion,
     calcular_riesgo_eliminado,
     diagnosticar_plan,
+    limites_alcanzados,
     evaluar_cromosoma,
     evaluar_objetivos,
 )
@@ -22,6 +23,7 @@ __all__ = [
     "calcular_penalizacion",
     "calcular_riesgo_eliminado",
     "diagnosticar_plan",
+    "limites_alcanzados",
     "evaluar_cromosoma",
     "evaluar_objetivos",
 ]

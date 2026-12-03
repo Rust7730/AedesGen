@@ -115,78 +115,173 @@ class EvaluacionObjetivos:
 
 @dataclass(frozen=True)
 class DiagnosticoPlan:
-    """Resumen operativo del mejor plan frente a las restricciones y la meta Ê_min."""
+    """Resumen operativo del plan frente a las restricciones y la meta Ê_min.
+
+    ``evaluacion`` es el plan al que se refiere el mensaje: el de mejor aptitud o, si este no
+    cumple, el plan alternativo de la misma corrida que sí cumple (``usa_alternativa``).
+    ``limites_alcanzados`` nombra los límites que frenaron la cobertura (Qmax, B, tanque, tiempo).
+    """
 
     estado: str  # "cumple" | "insuficiente" | "infactible"
     factible: bool
     cumple_meta: bool
     mensaje: str
     costo_minimo_operacion: float
+    limites_alcanzados: tuple[str, ...] = ()
+    usa_alternativa: bool = False
+    evaluacion: EvaluacionObjetivos | None = None
+
+
+# Fracción de un límite a partir de la cual se considera alcanzado
+_FRACCION_LIMITE = 0.97
 
 
 def _formatear_mxn(monto: float) -> str:
     return "$" + f"{round(float(monto)):,}".replace(",", " ")
 
 
+def limites_alcanzados(
+    evaluacion: EvaluacionObjetivos,
+    params: ParametrosAptitud,
+    estrategia: EstrategiaDecodificada | None = None,
+    limites: LimitesCromosoma | None = None,
+) -> tuple[str, ...]:
+    """Nombra los límites operativos que el plan alcanzó y que impiden cubrir más riesgo.
+
+    - Insecticida: ``Q ≥ 97 % de Qmax``.
+    - Presupuesto: lo que queda de ``B`` no alcanza para otra unidad (``B − K < c_unidad``).
+    - Tanque: alguna unidad gastó ≥ 97 % de ``V_tanque`` (requiere ``estrategia``).
+    - Tiempo: alguna unidad terminó su ruta por duración máxima u horario (requiere ambos).
+    """
+    nombres: list[str] = []
+    if evaluacion.Q >= _FRACCION_LIMITE * params.Q_max:
+        nombres.append(f"insecticida Qmax ({params.Q_max:.0f} L)")
+    if params.B - evaluacion.K < params.c_unidad:
+        nombres.append(f"presupuesto B ({_formatear_mxn(params.B)}): no alcanza otra unidad")
+    if estrategia is not None:
+        rutas = estrategia.rutas_activas
+        llenas = [r for r in rutas if r.litros_totales >= _FRACCION_LIMITE * params.V_tanque]
+        if llenas:
+            nombres.append(
+                f"tanque de {params.V_tanque:.0f} L vacío en {len(llenas)} de {len(rutas)} unidades"
+            )
+        if limites is not None:
+            holgura_s = 120.0  # un tramo típico (~500 m a 15 km/h) ya no cabe
+            por_tiempo = []
+            for r in rutas:
+                t_lim = limites.h_fin
+                if limites.duracion_max_ruta_s is not None:
+                    t_lim = min(t_lim, r.h_inicio + limites.duracion_max_ruta_s)
+                if r.t_fin >= t_lim - holgura_s and r.litros_totales < _FRACCION_LIMITE * params.V_tanque:
+                    por_tiempo.append(r)
+            if por_tiempo:
+                nombres.append(f"tiempo de ruta agotado en {len(por_tiempo)} de {len(rutas)} unidades")
+    return tuple(nombres)
+
+
+def _texto_limites(nombres: tuple[str, ...]) -> str:
+    if not nombres:
+        return (
+            " Ningún límite operativo se alcanzó: el AG equilibró cobertura contra costo e "
+            "insecticida; prueba con más población o generaciones."
+        )
+    return " Límite alcanzado: " + "; ".join(nombres) + "."
+
+
 def diagnosticar_plan(
     evaluacion: EvaluacionObjetivos,
     params: ParametrosAptitud,
     longitud_ref_unidad_km: float = 5.0,
+    estrategia: EstrategiaDecodificada | None = None,
+    limites: LimitesCromosoma | None = None,
+    alternativa_cumple: tuple[EvaluacionObjetivos, EstrategiaDecodificada | None] | None = None,
+    alternativa_factible: tuple[EvaluacionObjetivos, EstrategiaDecodificada | None] | None = None,
 ) -> DiagnosticoPlan:
-    """Clasifica el plan en 'cumple', 'insuficiente' o 'infactible' y genera el aviso al usuario."""
+    """Clasifica el plan en 'cumple', 'insuficiente' o 'infactible' y genera el aviso al usuario.
+
+    El AG maximiza ``f`` (equilibrio entre cobertura, insecticida, desperdicio y costo), no la
+    meta ``Ê_min``. Por eso se revisan también las alternativas de toda la corrida:
+
+    - ``alternativa_cumple``: plan factible de mayor ``f`` que cumple la meta, si existió.
+    - ``alternativa_factible``: plan factible de mayor ``f``, si existió.
+
+    Solo se declara *infactible* si ningún plan evaluado respetó los límites, y solo
+    *insuficiente* si ningún plan factible evaluado alcanzó la meta.
+    """
     long_1u = (
         evaluacion.longitud_total_km / evaluacion.n_unidades_activas
         if evaluacion.n_unidades_activas > 0 and evaluacion.longitud_total_km > 0.0
         else float(longitud_ref_unidad_km)
     )
     costo_min = calcular_costo(1, long_1u, params)
-    pct_e = round(100.0 * evaluacion.E_hat)
     pct_meta = round(100.0 * params.E_min)
 
-    if not evaluacion.factible:
-        detalle_q = (
-            f" (requiere {evaluacion.Q:.1f} L > Qmax {params.Q_max:.1f} L)"
-            if evaluacion.violacion_Q > 0.0 and evaluacion.violacion_K == 0.0
-            else ""
-        )
-        msg = (
-            "No es posible operar con estos límites. "
-            f"Mínimo requerido: 1 unidad, {_formatear_mxn(costo_min)}.{detalle_q}"
-        )
-        return DiagnosticoPlan(
-            estado="infactible",
-            factible=False,
-            cumple_meta=False,
-            mensaje=msg,
-            costo_minimo_operacion=costo_min,
-        )
-
-    cumple = bool(evaluacion.E_hat + 1e-12 >= params.E_min)
-    if cumple:
-        n_u = evaluacion.n_unidades_activas
+    def _resumen(ev: EvaluacionObjetivos) -> str:
+        n_u = ev.n_unidades_activas
         unidad_txt = "unidad cubre" if n_u == 1 else "unidades cubren"
-        msg = (
-            f"Plan factible: {n_u} {unidad_txt} {pct_e} % del riesgo "
-            f"con {_formatear_mxn(evaluacion.K)}."
-        )
-        return DiagnosticoPlan(
-            estado="cumple",
-            factible=True,
-            cumple_meta=True,
-            mensaje=msg,
-            costo_minimo_operacion=costo_min,
+        return (
+            f"{n_u} {unidad_txt} {round(100.0 * ev.E_hat)} % del riesgo "
+            f"con {_formatear_mxn(ev.K)} y {ev.Q:.1f} L"
         )
 
+    # 1) Cumple con el plan de mejor aptitud
+    if evaluacion.factible and evaluacion.E_hat + 1e-12 >= params.E_min:
+        return DiagnosticoPlan(
+            estado="cumple", factible=True, cumple_meta=True,
+            mensaje=f"Plan factible: {_resumen(evaluacion)}.",
+            costo_minimo_operacion=costo_min, evaluacion=evaluacion,
+        )
+
+    # 2) El de mejor aptitud no cumple, pero otro plan de la corrida sí
+    if alternativa_cumple is not None:
+        ev_alt, _ = alternativa_cumple
+        if ev_alt.factible and ev_alt.E_hat + 1e-12 >= params.E_min:
+            msg = (
+                f"Plan que cumple la meta ({pct_meta} %): {_resumen(ev_alt)}. "
+                f"El plan de mejor aptitud cubre {round(100.0 * evaluacion.E_hat)} % "
+                f"pero gasta menos."
+            )
+            return DiagnosticoPlan(
+                estado="cumple", factible=True, cumple_meta=True, mensaje=msg,
+                costo_minimo_operacion=costo_min, usa_alternativa=True, evaluacion=ev_alt,
+            )
+
+    # 3) Ningún plan cumple: se describe el mejor plan factible y qué límite lo frenó
+    ev_plan, est_plan = evaluacion, estrategia
+    usa_alt = False
+    if not evaluacion.factible and alternativa_factible is not None and alternativa_factible[0].factible:
+        ev_plan, est_plan = alternativa_factible
+        usa_alt = True
+
+    if ev_plan.factible:
+        nombres = limites_alcanzados(ev_plan, params, est_plan, limites)
+        msg = (
+            f"Meta {pct_meta} % no alcanzada. Mejor ruta encontrada: {_resumen(ev_plan)}."
+            + _texto_limites(nombres)
+        )
+        return DiagnosticoPlan(
+            estado="insuficiente", factible=True, cumple_meta=False, mensaje=msg,
+            costo_minimo_operacion=costo_min, limites_alcanzados=nombres,
+            usa_alternativa=usa_alt, evaluacion=ev_plan,
+        )
+
+    # 4) Ningún plan evaluado respetó los límites
+    violados = []
+    if evaluacion.violacion_K > 0.0:
+        violados.append(f"presupuesto B ({_formatear_mxn(params.B)})")
+    if evaluacion.violacion_Q > 0.0:
+        violados.append(f"insecticida Qmax ({params.Q_max:.0f} L; requiere {evaluacion.Q:.1f} L)")
+    if evaluacion.violacion_tanque > 0.0:
+        violados.append(f"tanque ({params.V_tanque:.0f} L)")
     msg = (
-        f"Con {_formatear_mxn(params.B)} solo se cubre {pct_e} % "
-        f"(meta {pct_meta} %). Esta es la mejor ruta posible."
+        "No es posible operar con estos límites. "
+        f"Mínimo requerido: 1 unidad, {_formatear_mxn(costo_min)}."
+        + (" Se excede: " + "; ".join(violados) + "." if violados else "")
     )
     return DiagnosticoPlan(
-        estado="insuficiente",
-        factible=True,
-        cumple_meta=False,
-        mensaje=msg,
-        costo_minimo_operacion=costo_min,
+        estado="infactible", factible=False, cumple_meta=False, mensaje=msg,
+        costo_minimo_operacion=costo_min, limites_alcanzados=tuple(violados),
+        evaluacion=evaluacion,
     )
 
 
