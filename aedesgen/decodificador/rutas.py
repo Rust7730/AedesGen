@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import math
 from typing import Any, Mapping
+import weakref
 
 import networkx as nx
 import numpy as np
@@ -136,20 +137,37 @@ class EstrategiaDecodificada:
         return sum(r.litros_totales for r in self.rutas_activas)
 
 
-def esquina_mas_cercana(G: nx.MultiDiGraph, x: float, y: float) -> Any:
-    """Devuelve el nodo del grafo más cercano a (x, y) con desempate determinista."""
-    mejor_nodo = None
-    mejor_d2 = math.inf
-    for nid, data in sorted(G.nodes(data=True), key=lambda item: str(item[0])):
-        dx = float(data["x"]) - x
-        dy = float(data["y"]) - y
-        d2 = dx * dx + dy * dy
-        if d2 < mejor_d2:
-            mejor_d2 = d2
-            mejor_nodo = nid
-    if mejor_nodo is None:
+_INDICE_NODOS: "weakref.WeakKeyDictionary[nx.MultiDiGraph, tuple[int, list[Any], np.ndarray]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _indice_nodos(G: nx.MultiDiGraph) -> tuple[list[Any], np.ndarray]:
+    """Precalcula (una vez por grafo) los nodos en orden determinista y sus coordenadas.
+
+    Se reconstruye automáticamente si cambia el número de nodos del grafo.
+    """
+    cache = _INDICE_NODOS.get(G)
+    if cache is not None and cache[0] == G.number_of_nodes():
+        return cache[1], cache[2]
+    items = sorted(G.nodes(data=True), key=lambda item: str(item[0]))
+    if not items:
         raise ValueError("El grafo no tiene nodos.")
-    return mejor_nodo
+    ids = [nid for nid, _ in items]
+    xy = np.array([[float(d["x"]), float(d["y"])] for _, d in items], dtype=float)
+    _INDICE_NODOS[G] = (G.number_of_nodes(), ids, xy)
+    return ids, xy
+
+
+def esquina_mas_cercana(G: nx.MultiDiGraph, x: float, y: float) -> Any:
+    """Devuelve el nodo del grafo más cercano a (x, y) con desempate determinista.
+
+    Usa un índice vectorizado precalculado por grafo (O(N) en NumPy por consulta, sin volver
+    a ordenar los nodos). En empate gana el primer nodo en orden ``str(id)``.
+    """
+    ids, xy = _indice_nodos(G)
+    d2 = (xy[:, 0] - x) ** 2 + (xy[:, 1] - y) ** 2
+    return ids[int(np.argmin(d2))]
 
 
 def salidas_permitidas(

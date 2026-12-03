@@ -159,3 +159,30 @@ def test_deposito_ql_y_balance_exacto_de_masa_hacia_simulador():
     )
     masa_en_rejilla_l = sum(float(mat.sum()) * esc.rejilla.area_celda for mat in aportes.values())
     assert masa_en_rejilla_l == pytest.approx(est.insecticida_total_l, rel=1e-9)
+
+
+@pytest.mark.kg("esquina_cercana")
+def test_esquina_mas_cercana_indice_vectorizado_igual_a_fuerza_bruta():
+    from aedesgen.decodificador import esquina_mas_cercana
+
+    esc = construir_colonia_prueba_sintetica(dx=25.0)
+    G = esc.grafo
+    rng = np.random.default_rng(3)
+
+    def fuerza_bruta(x: float, y: float):
+        mejor, mejor_d2 = None, float("inf")
+        for nid, d in sorted(G.nodes(data=True), key=lambda it: str(it[0])):
+            d2 = (float(d["x"]) - x) ** 2 + (float(d["y"]) - y) ** 2
+            if d2 < mejor_d2:
+                mejor, mejor_d2 = nid, d2
+        return mejor
+
+    for x, y in rng.uniform(-50.0, 450.0, size=(200, 2)):
+        assert esquina_mas_cercana(G, float(x), float(y)) == fuerza_bruta(float(x), float(y))
+    # Empate exacto (punto medio entre dos esquinas): desempate determinista por str(id)
+    assert esquina_mas_cercana(G, 50.0, 0.0) == fuerza_bruta(50.0, 0.0)
+
+    # El índice se reconstruye si cambia el grafo
+    H = G.copy()
+    H.add_node("nuevo", x=1000.0, y=1000.0)
+    assert esquina_mas_cercana(H, 990.0, 990.0) == "nuevo"
