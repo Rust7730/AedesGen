@@ -301,8 +301,8 @@ def test_vaciado_fisico_del_tanque_detiene_rociado():
         xmin=0.0, xmax=400.0, ymin=0.0, ymax=400.0, U=1, n=50, h_ini=0.0, h_fin=3600.0
     )
     riesgos = {e: 1.0 for e in esc.grafo.edges(keys=True)}
-    x = np.array([1.0, 100.0, 100.0, 0.0, 4.0, 0.5, 1.0, 0.0, 0.0], dtype=float)
-    v_tanque = 2.0  # solo alcanza para 0.5 km a 4.0 L/km (5 tramos de 100 m)
+    x = np.array([1.0, 100.0, 100.0, 0.0, 3.5, 0.5, 1.0, 0.0, 0.0], dtype=float)
+    v_tanque = 1.75  # solo alcanza para 0.5 km a 3.5 L/km (5 tramos de 100 m)
 
     est = decodificar_cromosoma(x, esc.grafo, lim, riesgo_aristas=riesgos, v_tanque=v_tanque)
     ruta = est.rutas[0]

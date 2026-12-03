@@ -184,10 +184,10 @@ def test_etiqueta_es_fuente_unica_de_dosis_q_y_kappa():
         EtiquetaInsecticida,
     )
 
-    # Etiqueta oficial por defecto: Aqua K-Othrine EW 20 (0.7 L/ha, 50 m -> 3.5 L/km, κ ≈ 54.37)
-    assert ETIQUETA_OFICIAL.tasa_l_ha == pytest.approx(0.7)
-    assert ETIQUETA_OFICIAL.q_etiqueta_l_km == pytest.approx(3.5)
-    assert 50.0 < KAPPA_ETIQUETA_OFICIAL < 60.0
+    # Ficha técnica Aqua K-Othrine EW 20, ULV vehicular: 0.5 L/ha de mezcla 1:9 (1 g i.a./ha)
+    assert ETIQUETA_OFICIAL.tasa_l_ha == pytest.approx(0.5)
+    assert ETIQUETA_OFICIAL.q_etiqueta_l_km == pytest.approx(2.5)
+    assert 70.0 < KAPPA_ETIQUETA_OFICIAL < 80.0
 
     et = EtiquetaInsecticida(tasa_l_ha=0.3, ancho_franja_m=40.0, mortalidad_etiqueta=0.9)
     # 1 km de calle con franja de 40 m cubre 4 ha -> 0.3 L/ha · 4 ha = 1.2 L/km

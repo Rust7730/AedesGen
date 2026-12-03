@@ -50,15 +50,17 @@ class EtiquetaInsecticida:
     - Dosis por kilómetro de calle: una franja de ``ancho_franja_m`` metros a lo largo de
       1 km cubre ``ancho_franja_m / 10`` ha, así que ``q = tasa_l_ha · ancho_franja_m / 10`` [L/km].
 
-    Etiqueta oficial por defecto en México (COFEPRIS RSCO-URB-INAC-119-340-337-02 /
-    CENAPRECE / NOM-032-SSA2-2014): **Aqua K-Othrine® EW 20** (Deltametrina 2.0 % EW,
-    Envu/Bayer) para nebulización espacial ULV contra *Aedes aegypti*:
-    - Tasa nominal de mezcla en etiqueta: ``0.7 L/ha`` (rango operativo 0.5–2.0 L/ha).
-    - Ancho efectivo de franja vehicular ULV: ``50 m`` (``5 ha/km`` ⇒ ``q = 3.5 L/km``).
-    - Mortalidad normativa en bioensayo lineal a 24 h (NOM-032-SSA2-2014): ``90 %``.
+    Producto por defecto: **Aqua K-Othrine® EW 20** (deltametrina 2.0 % EW, Envu/Bayer) para
+    nebulización espacial ULV contra *Aedes aegypti*. Ficha técnica del fabricante (uso exterior
+    en control de vectores): 1 g de deltametrina por hectárea; en ULV montado en vehículo se
+    diluye 1:9 y se aplican ``0.5 L/ha`` de mezcla.
+    - Tasa de mezcla: ``0.5 L/ha`` (ULV vehicular; 0.5–2 L/ha en otros equipos).
+    - Ancho efectivo de franja vehicular ULV: ``50 m`` (``5 ha/km`` ⇒ ``q = 2.5 L/km``).
+    - Mortalidad objetivo (supuesto, criterio de eficacia de la NOM-032-SSA2-2014): ``90 %``.
+    - El número de registro sanitario en México debe confirmarse con la etiqueta física.
     """
 
-    tasa_l_ha: float = 0.7
+    tasa_l_ha: float = 0.5
     ancho_franja_m: float = 50.0
     mortalidad_etiqueta: float = 0.90
     factor_q_min: float = 0.5

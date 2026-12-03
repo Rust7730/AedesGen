@@ -33,7 +33,7 @@ class ConfiguracionInterfaz:
 
     # Etiqueta oficial Aqua K-Othrine EW 20 (COFEPRIS RSCO-URB-INAC-119-340-337-02 / CENAPRECE):
     # fuente única de κ y del rango de dosis q.
-    tasa_l_ha: float = 0.7
+    tasa_l_ha: float = 0.5
     ancho_franja_m: float = 50.0
     mortalidad_etiqueta: float = 0.90
 
