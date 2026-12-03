@@ -1,4 +1,26 @@
-"""Cromosoma real de 140 genes y decodificador determinista de rutas (§6 y §11)."""
+"""Cromosoma real por preferencias de ruta y decodificador determinista (§6 y §11).
+
+Cada unidad k tiene 9 genes reales:
+
+==========  ==========================  ==============================================
+Gen         Rango                       Significado
+==========  ==========================  ==============================================
+a_k         [0, 1]                      Unidad activa si a_k >= 0.5
+x_k, y_k    límites de la zona           Punto de salida (se ajusta a la esquina cercana)
+h_k         [h_ini, h_fin]              Hora de salida
+q_k         [q_min, q_max] L/km         Dosis por kilómetro rociado (de la etiqueta)
+w_r,k       [0, 1]                      Atracción hacia calles con más riesgo
+w_e,k       [0, 1]                      Rechazo a repetir calles ya recorridas
+θ_k         [0, 2π]                     Dirección preferida de avance
+u_k         [0, 1]                      Umbral de riesgo para rociar una calle
+==========  ==========================  ==============================================
+
+En cada esquina la unidad toma la salida permitida con mayor puntaje
+``ESCALA_RIESGO·w_r·R̄(e) − w_e·visitas(e) + PESO_DIRECCION·cos(ángulo(e) − θ)`` y sigue
+avanzando hasta que el siguiente tramo ya no cabe antes de ``h_fin`` (o hasta ``n`` tramos,
+que es solo un tope de seguridad). Una calle se rocía solo si su riesgo medio R̄(e) >= u_k;
+si no, se recorre como traslado (cuenta tiempo y kilómetros, pero no insecticida).
+"""
 
 from __future__ import annotations
 
@@ -13,6 +35,10 @@ import numpy as np
 from aedesgen.simulador.concentracion import ETIQUETA_SUPUESTA, deposito_a_aporte
 
 G_MAX_EXCLUSIVO = float(np.nextafter(1.0, 0.0))
+GENES_POR_UNIDAD = 9
+NOMBRES_GENES = ("a", "x", "y", "h", "q", "w_riesgo", "w_evitar", "theta", "umbral")
+ESCALA_RIESGO = 3.0   # peso relativo del riesgo frente a repetir calles y a la dirección
+PESO_DIRECCION = 0.3  # la dirección preferida solo desempata entre calles parecidas
 
 
 @dataclass(frozen=True)
@@ -24,7 +50,7 @@ class LimitesCromosoma:
     ymin: float
     ymax: float
     U: int = 4
-    n: int = 30
+    n: int = 2000  # tope de seguridad de tramos por ruta (la ruta termina por horario)
     h_ini: float = 17 * 3600.0
     h_fin: float = 19 * 3600.0
     # Rango de dosis derivado de la etiqueta (EtiquetaInsecticida.q_min / q_max)
@@ -46,7 +72,7 @@ class LimitesCromosoma:
 
     @property
     def genes_por_unidad(self) -> int:
-        return 5 + self.n
+        return GENES_POR_UNIDAD
 
     @property
     def n_genes(self) -> int:
@@ -59,14 +85,12 @@ class LimitesCromosoma:
         bloque = self.genes_por_unidad
         for k in range(self.U):
             i = k * bloque
-            low[i : i + 5] = [0.0, self.xmin, self.ymin, self.h_ini, self.q_min]
-            high[i : i + 5] = [1.0, self.xmax, self.ymax, self.h_fin, self.q_max]
-            low[i + 5 : i + bloque] = 0.0
-            high[i + 5 : i + bloque] = G_MAX_EXCLUSIVO
+            low[i : i + bloque] = [0.0, self.xmin, self.ymin, self.h_ini, self.q_min, 0.0, 0.0, 0.0, 0.0]
+            high[i : i + bloque] = [1.0, self.xmax, self.ymax, self.h_fin, self.q_max, 1.0, 1.0, 2.0 * math.pi, 1.0]
         return low, high
 
     def recortar_cromosoma(self, cromosoma: np.ndarray) -> np.ndarray:
-        """Recorta cada gen a su rango válido en X (con g ∈ [0, 1 - ε])."""
+        """Recorta cada gen a su rango válido en X."""
         x = np.asarray(cromosoma, dtype=float)
         if x.shape != (self.n_genes,):
             raise ValueError(f"Se esperaban {self.n_genes} genes, se recibió forma {x.shape}.")
@@ -87,6 +111,8 @@ class TramoRuta:
     t_fin: float
     litros_depositados: float
     nombre_calle: str = ""
+    rocia: bool = True
+    riesgo_medio: float = 0.0
 
 
 @dataclass
@@ -112,6 +138,10 @@ class RutaUnidad:
     @property
     def litros_totales(self) -> float:
         return sum(t.litros_depositados for t in self.tramos)
+
+    @property
+    def longitud_rociada_km(self) -> float:
+        return sum(t.longitud_km for t in self.tramos if t.rocia)
 
 
 @dataclass
@@ -211,56 +241,93 @@ def seleccionar_salida(
     return salidas[idx]
 
 
+def riesgo_por_arista(
+    aristas_celdas: Mapping[tuple[Any, Any, int], list[tuple[int, int, float]]],
+    R: np.ndarray,
+) -> dict[tuple[Any, Any, int], float]:
+    """Riesgo medio R̄(e) de cada arista, ponderado por la longitud que cruza cada celda."""
+    riesgos: dict[tuple[Any, Any, int], float] = {}
+    for arista, celdas in aristas_celdas.items():
+        total = sum(lon for _, _, lon in celdas)
+        riesgos[arista] = (
+            float(sum(R[r, c] * lon for r, c, lon in celdas) / total) if total > 0.0 else 0.0
+        )
+    return riesgos
+
+
+def _angulo_arista(G: nx.MultiDiGraph, u: Any, v: Any) -> float:
+    nu, nv = G.nodes[u], G.nodes[v]
+    return math.atan2(float(nv["y"]) - float(nu["y"]), float(nv["x"]) - float(nu["x"]))
+
+
+def puntaje_salida(
+    G: nx.MultiDiGraph,
+    arista: tuple[Any, Any, int],
+    riesgo: float,
+    visitas: int,
+    w_riesgo: float,
+    w_evitar: float,
+    theta: float,
+) -> float:
+    """Puntaje de una salida: atracción al riesgo, rechazo a repetir y dirección preferida."""
+    u, v, _ = arista
+    return (
+        ESCALA_RIESGO * w_riesgo * riesgo
+        - w_evitar * visitas
+        + PESO_DIRECCION * math.cos(_angulo_arista(G, u, v) - theta)
+    )
+
+
 def decodificar_cromosoma(
     cromosoma: np.ndarray,
     G: nx.MultiDiGraph,
     limites: LimitesCromosoma,
+    riesgo_aristas: Mapping[tuple[Any, Any, int], float] | None = None,
 ) -> EstrategiaDecodificada:
-    """Decodifica un cromosoma real de U·(5 + n) genes en rutas válidas sobre G (§6)."""
+    """Decodifica un cromosoma de U·9 genes en rutas válidas sobre G (§6).
+
+    ``riesgo_aristas`` es R̄(e) por arista (ver :func:`riesgo_por_arista`); si no se da, todas
+    las calles tienen riesgo 0 y solo se rocían con umbral 0.
+    """
     x = limites.recortar_cromosoma(cromosoma)
     bloque = limites.genes_por_unidad
+    riesgos = riesgo_aristas or {}
 
     activaciones = [float(x[k * bloque]) for k in range(limites.U)]
     activas = [a >= 0.5 for a in activaciones]
     if not any(activas):
-        mejor_k = int(np.argmax(activaciones))
-        activas[mejor_k] = True
+        activas[int(np.argmax(activaciones))] = True
 
     rutas: list[RutaUnidad] = []
     for k in range(limites.U):
         i = k * bloque
-        xk = float(x[i + 1])
-        yk = float(x[i + 2])
-        hk = float(x[i + 3])
-        qk = float(x[i + 4])
-        gs = x[i + 5 : i + bloque]
+        _, xk, yk, hk, qk, w_r, w_e, theta, umbral = (float(v) for v in x[i : i + bloque])
 
         nodo_inicio = esquina_mas_cercana(G, xk, yk)
         if not activas[k]:
             rutas.append(
-                RutaUnidad(
-                    unidad_idx=k,
-                    activa=False,
-                    nodo_inicio=nodo_inicio,
-                    h_inicio=hk,
-                    t_fin=hk,
-                    q_l_km=qk,
-                    tramos=[],
-                )
+                RutaUnidad(unidad_idx=k, activa=False, nodo_inicio=nodo_inicio,
+                           h_inicio=hk, t_fin=hk, q_l_km=qk, tramos=[])
             )
             continue
 
         tramos: list[TramoRuta] = []
+        visitas: dict[frozenset, int] = {}
         nodo_actual = nodo_inicio
         nodo_anterior = None
         t_actual = hk
 
-        for j in range(limites.n):
+        for _ in range(limites.n):
             salidas = salidas_permitidas(G, nodo_actual, nodo_anterior)
-            arista = seleccionar_salida(salidas, float(gs[j]))
-            if arista is None:
+            if not salidas:
                 break  # m = 0: terminación limpia
-
+            # max() conserva la primera salida en empate: orden determinista por ángulo
+            arista = max(
+                salidas,
+                key=lambda e: puntaje_salida(
+                    G, e, riesgos.get(e, 0.0), visitas.get(frozenset(e[:2]), 0), w_r, w_e, theta
+                ),
+            )
             u, v, key = arista
             data = G.edges[u, v, key]
             longitud_m = float(data["length"])
@@ -271,8 +338,8 @@ def decodificar_cromosoma(
             if t_actual + dt_tramo > limites.h_fin + 1e-9:
                 break
 
-            t_siguiente = t_actual + dt_tramo
-            litros = qk * longitud_km
+            riesgo_e = float(riesgos.get(arista, 0.0))
+            rocia = riesgo_e >= umbral
             nombre = data.get("name", "")
             if isinstance(nombre, list):
                 nombre = " / ".join(str(s) for s in nombre)
@@ -284,25 +351,20 @@ def decodificar_cromosoma(
                     longitud_m=longitud_m,
                     longitud_km=longitud_km,
                     t_inicio=t_actual,
-                    t_fin=t_siguiente,
-                    litros_depositados=litros,
+                    t_fin=t_actual + dt_tramo,
+                    litros_depositados=qk * longitud_km if rocia else 0.0,
                     nombre_calle=str(nombre),
+                    rocia=rocia,
+                    riesgo_medio=riesgo_e,
                 )
             )
-            nodo_anterior = u
-            nodo_actual = v
-            t_actual = t_siguiente
+            visitas[frozenset((u, v))] = visitas.get(frozenset((u, v)), 0) + 1
+            nodo_anterior, nodo_actual = u, v
+            t_actual += dt_tramo
 
         rutas.append(
-            RutaUnidad(
-                unidad_idx=k,
-                activa=True,
-                nodo_inicio=nodo_inicio,
-                h_inicio=hk,
-                t_fin=t_actual,
-                q_l_km=qk,
-                tramos=tramos,
-            )
+            RutaUnidad(unidad_idx=k, activa=True, nodo_inicio=nodo_inicio,
+                       h_inicio=hk, t_fin=t_actual, q_l_km=qk, tramos=tramos)
         )
 
     return EstrategiaDecodificada(rutas=rutas)

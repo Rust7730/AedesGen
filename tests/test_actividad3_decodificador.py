@@ -33,20 +33,19 @@ def _limites_sinteticos() -> LimitesCromosoma:
 
 
 @pytest.mark.kg("cromosoma", "parametros_u_n", "gen_direccion_g")
-def test_dimension_cromosoma_140_genes_y_recorte_g_exclusivo():
+def test_dimension_cromosoma_9_genes_por_unidad_y_recorte():
     lim = _limites_sinteticos()
-    assert lim.n_genes == 140
+    assert lim.genes_por_unidad == 9
+    assert lim.n_genes == 36
     low, high = lim.limites_vectores()
-    assert low.shape == (140,)
-    assert high.shape == (140,)
-
-    # Un cromosoma fuera de rango (incluyendo g >= 1.0) se recorta estrictamente a g < 1.0
-    x = np.full(140, 1e6, dtype=float)
-    recortado = lim.recortar_cromosoma(x)
-    for k in range(lim.U):
-        i = k * lim.genes_por_unidad
-        assert recortado[i] == 1.0
-        assert np.all(recortado[i + 5 : i + lim.genes_por_unidad] < 1.0)
+    assert low.shape == (36,) and high.shape == (36,)
+    # Por unidad: a, x, y, h, q, w_riesgo, w_evitar, θ, umbral
+    assert list(low[:9]) == [0.0, 0.0, 0.0, lim.h_ini, lim.q_min, 0.0, 0.0, 0.0, 0.0]
+    assert list(high[:9]) == pytest.approx(
+        [1.0, 400.0, 400.0, lim.h_fin, lim.q_max, 1.0, 1.0, 2.0 * np.pi, 1.0]
+    )
+    recortado = lim.recortar_cromosoma(np.full(36, 1e6))
+    assert np.allclose(recortado, high)
 
 
 @pytest.mark.kg("gen_activacion_a", "minimo_una_unidad", "pruebas_decodificador")
@@ -54,6 +53,9 @@ def test_minimo_una_unidad_activa_cuando_todas_estan_bajo_umbral():
     esc = construir_colonia_prueba_sintetica()
     lim = _limites_sinteticos()
     x = np.zeros(lim.n_genes, dtype=float)
+    for k in range(lim.U):
+        x[k * lim.genes_por_unidad + 3] = lim.h_ini
+        x[k * lim.genes_por_unidad + 4] = lim.q_min
     # Todas a_k < 0.5, pero la unidad 2 tiene el mayor a_k = 0.42
     x[0 * lim.genes_por_unidad] = 0.10
     x[1 * lim.genes_por_unidad] = 0.25
@@ -129,6 +131,7 @@ def test_rutas_validas_respetan_sentidos_y_corte_estricto_hfin():
     for ruta in est.rutas_activas:
         assert ruta.t_fin <= lim.h_fin + 1e-9
         assert len(ruta.tramos) <= lim.n
+        assert all((t.litros_depositados > 0.0) == t.rocia for t in ruta.tramos)
         prev_v = ruta.nodo_inicio
         for tramo in ruta.tramos:
             assert tramo.u == prev_v
@@ -146,6 +149,7 @@ def test_deposito_ql_y_balance_exacto_de_masa_hacia_simulador():
     x = rng.uniform(low, high)
     x[0] = 0.95
     x[3] = lim.h_ini  # tiempo de sobra
+    x[8] = 0.0  # umbral 0: rocía todas las calles
 
     est = decodificar_cromosoma(x, esc.grafo, lim)
     assert est.insecticida_total_l > 0.0
@@ -186,3 +190,53 @@ def test_esquina_mas_cercana_indice_vectorizado_igual_a_fuerza_bruta():
     H = G.copy()
     H.add_node("nuevo", x=1000.0, y=1000.0)
     assert esquina_mas_cercana(H, 990.0, 990.0) == "nuevo"
+
+
+def _escenario_y_riesgos():
+    from aedesgen.decodificador import riesgo_por_arista
+
+    esc = construir_colonia_prueba_sintetica(dx=25.0)
+    return esc, riesgo_por_arista(esc.aristas_celdas, esc.mapa_riesgo.R)
+
+
+@pytest.mark.kg("ruta_por_preferencias", "corte_horario_hfin")
+def test_ruta_por_preferencias_usa_toda_la_ventana_y_evita_repetir():
+    esc, riesgos = _escenario_y_riesgos()
+    lim = _limites_sinteticos()  # ventana de 2 h, tope n = 30 tramos
+    lim_largo = LimitesCromosoma(xmin=0.0, xmax=400.0, ymin=0.0, ymax=400.0, U=1,
+                                 h_ini=lim.h_ini, h_fin=lim.h_ini + 1800.0)
+    x = np.array([1.0, 200.0, 200.0, lim_largo.h_ini, 1.0, 0.5, 1.0, 0.0, 0.0])
+    ruta = decodificar_cromosoma(x, esc.grafo, lim_largo, riesgos).rutas[0]
+    # Sin tope de n, la ruta termina por horario: el siguiente tramo (24 s) ya no cabe
+    assert lim_largo.h_fin - ruta.t_fin < 100.0 / lim_largo.v_ms + 1e-6
+    assert len(ruta.tramos) > 30
+
+    # Con mucho rechazo a repetir, recorre más calles distintas que sin rechazo
+    sin_rechazo = x.copy()
+    sin_rechazo[6] = 0.0
+    distintas = lambda r: len({frozenset((t.u, t.v)) for t in r.tramos})
+    r_sin = decodificar_cromosoma(sin_rechazo, esc.grafo, lim_largo, riesgos).rutas[0]
+    assert distintas(ruta) > distintas(r_sin)
+
+
+@pytest.mark.kg("umbral_rociado", "deposito_ql")
+def test_umbral_de_rociado_separa_traslado_de_fumigacion():
+    esc, riesgos = _escenario_y_riesgos()
+    lim = LimitesCromosoma(xmin=0.0, xmax=400.0, ymin=0.0, ymax=400.0, U=1,
+                           h_ini=0.0, h_fin=900.0)
+    base = np.array([1.0, 0.0, 0.0, 0.0, 2.0, 0.6, 0.8, 0.0, 0.0])
+    todo = decodificar_cromosoma(base, esc.grafo, lim, riesgos)
+    assert all(t.rocia for t in todo.rutas[0].tramos)
+
+    umbral = float(np.median(list(riesgos.values())))
+    selectivo = base.copy()
+    selectivo[8] = umbral
+    est = decodificar_cromosoma(selectivo, esc.grafo, lim, riesgos)
+    tramos = est.rutas[0].tramos
+    assert any(t.rocia for t in tramos) and any(not t.rocia for t in tramos)
+    for t in tramos:
+        assert t.rocia == (t.riesgo_medio >= umbral)
+        assert t.litros_depositados == pytest.approx(2.0 * t.longitud_km if t.rocia else 0.0)
+    # El traslado cuenta kilómetros pero no insecticida
+    assert est.longitud_total_km > est.rutas[0].longitud_rociada_km
+    assert est.insecticida_total_l == pytest.approx(2.0 * est.rutas[0].longitud_rociada_km)
