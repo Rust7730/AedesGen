@@ -110,6 +110,7 @@ def graficar_mapa_rutas(
         ax.plot([], [], color="black", lw=1.0, ls=":", label="traslado sin fumigar")
 
     ax.set_title(titulo)
+    ax.ticklabel_format(useOffset=False, style="plain")
     ax.set_xlabel("X (m)")
     ax.set_ylabel("Y (m)")
     if estrategia.rutas_activas:
