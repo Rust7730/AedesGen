@@ -231,3 +231,15 @@ $f = 0.198$ contra 0.174 de búsqueda aleatoria con el mismo presupuesto y 0.000
 - El AG corre en segundo plano con barra de avance y botón para detenerlo.
 - Pesos del mapa de riesgo sin capa en la zona (p. ej. agua y población en Tuxtla) se desactivan.
 - La resolución por defecto de la interfaz es la del modelo ($\Delta x = 25$ m, $\Delta t = 10$ s).
+
+### 10.8 Gráfica por celda
+
+En la simulación, clic en una celda del mapa muestra su gráfica (Ctrl + clic compara hasta 3):
+
+- **Concentración** $C_c(t)$ con la hora actual de la reproducción y líneas en cada paso de una
+  unidad fumigando por esa celda.
+- **Balance acumulado** del esquema explícito, que cierra exactamente en cada paso:
+  $C_c^{t+1} - C_c^t = \underbrace{A_c^t}_{\text{aporte}} + \underbrace{r\,(\Sigma N_4 - 4C_c^t)\,e^{-\lambda\Delta t}}_{\text{difusión neta}} \underbrace{- C_c^t\,(1-e^{-\lambda\Delta t})}_{\text{degradación}}$.
+- Riesgo $R_c$, exposición $E_c$ y mortalidad estimada $1 - s_c$, y si la celda recibió producto
+  directo, solo por difusión o nada. Se calcula solo para el plan que se está viendo, por lo que
+  no afecta el tiempo del AG.
