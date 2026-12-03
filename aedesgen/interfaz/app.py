@@ -1,27 +1,48 @@
-"""Aplicación de escritorio PySide6 para cargar ciudades reales/CSV, editar la rejilla, correr el AG y exportar video (§16–§17)."""
+"""Aplicación de escritorio PySide6 de AedesGen (§16–§17).
+
+Distribución de la ventana:
+
+- **Barra lateral** con los pasos de configuración agrupados (zona, mapa de riesgo,
+  insecticida, operación y límites, algoritmo genético y opciones avanzadas).
+- **Aviso de diagnóstico** (cumple / insuficiente / infactible) y **tarjetas** con los
+  indicadores del plan: riesgo cubierto, unidades, insecticida, costo y aptitud.
+- **Pestañas**: *Simulación* (vista principal: unidades recorriendo las calles con la nube de
+  insecticida), *Evolución del AG* (gráficas), *Top 3*, *Itinerario* y *Editor de rejilla*.
+
+El AG corre en un hilo aparte con barra de avance y botón para detenerlo, así la ventana no
+se congela durante la corrida.
+"""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 import sys
 import tempfile
+import time
 
 import numpy as np
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGridLayout,
+    QGroupBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QMainWindow,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSpinBox,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -31,7 +52,7 @@ from PySide6.QtWidgets import (
 )
 
 from aedesgen.ag import ResultadoAG, ejecutar_ag
-from aedesgen.aptitud import DiagnosticoPlan, diagnosticar_plan
+from aedesgen.aptitud import DiagnosticoPlan, EvaluacionObjetivos, diagnosticar_plan
 from aedesgen.datos import (
     EscenarioCiudad,
     actualizar_riesgo_escenario,
@@ -41,7 +62,9 @@ from aedesgen.datos import (
     construir_colonia_urbana_1km,
     exportar_riesgo_csv,
 )
+from aedesgen.decodificador.rutas import EstrategiaDecodificada, LimitesCromosoma
 from aedesgen.interfaz.parametros import ConfiguracionInterfaz
+from aedesgen.interfaz.vista_simulacion import VistaSimulacion, construir_datos_animacion
 from aedesgen.salidas import (
     exportar_csv_generaciones,
     exportar_tabla_top3,
@@ -50,6 +73,8 @@ from aedesgen.salidas import (
     generar_video_simulacion_ag,
     graficar_curva_aptitud,
 )
+from aedesgen.simulador.concentracion import ParametrosSimulador
+from aedesgen.aptitud.evaluacion import ParametrosAptitud
 from aedesgen.validacion_externa import construir_segunda_ciudad_sintetica
 
 _RAIZ_PROYECTO = Path(__file__).resolve().parents[2]
@@ -58,6 +83,169 @@ RUTA_TUXTLA_GRAPHML = _DIR_DATOS / "tuxtla_sabinal.graphml"
 RUTA_TUXTLA_RIO = _DIR_DATOS / "tuxtla_sabinal_rio.geojson"
 RUTA_TUXTLA_CSV = _DIR_DATOS / "tuxtla_sabinal_focos.csv"
 
+# Milisegundos por evaluación para estimar la duración antes de la primera corrida
+_MS_POR_EVAL_INICIAL = 35.0
+
+ESTILO = """
+QMainWindow, QWidget#raiz { background: #f8fafc; }
+QWidget { font-size: 10pt; color: #0f172a; }
+QGroupBox {
+    background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px;
+    margin-top: 14px; padding: 10px 8px 6px 8px; font-weight: 600;
+}
+QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; color: #0f766e; }
+QGroupBox::indicator { width: 14px; height: 14px; }
+QLabel#titulo { font-size: 17pt; font-weight: 700; color: #0f172a; }
+QLabel#subtitulo { color: #64748b; }
+QLabel#nota { color: #64748b; font-size: 9pt; }
+QPushButton {
+    background: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px 10px;
+}
+QPushButton:hover { background: #f1f5f9; }
+QPushButton:disabled { color: #94a3b8; background: #f8fafc; }
+QPushButton#primario {
+    background: #0f766e; color: #ffffff; border: none; font-weight: 700; padding: 10px;
+    font-size: 11pt;
+}
+QPushButton#primario:hover { background: #115e59; }
+QPushButton#primario:disabled { background: #94a3b8; }
+QPushButton#peligro { color: #b91c1c; border-color: #fecaca; }
+QPushButton#peligro:disabled { color: #94a3b8; border-color: #e2e8f0; }
+QDoubleSpinBox, QSpinBox { min-height: 24px; }
+QDoubleSpinBox:disabled, QSpinBox:disabled { color: #94a3b8; }
+
+QTabWidget::pane { border: 1px solid #e2e8f0; border-radius: 8px; background: #ffffff; top: -1px; }
+QTabBar::tab {
+    background: transparent; padding: 8px 14px; color: #475569; border: none;
+    border-bottom: 2px solid transparent;
+}
+QTabBar::tab:selected { color: #0f766e; border-bottom: 2px solid #0f766e; font-weight: 600; }
+QFrame#tarjeta { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; }
+QLabel#tarjeta_titulo { color: #64748b; font-size: 9pt; }
+QLabel#tarjeta_valor { font-size: 15pt; font-weight: 700; }
+QLabel#tarjeta_detalle { color: #64748b; font-size: 8.5pt; }
+QProgressBar {
+    border: 1px solid #cbd5e1; border-radius: 5px; background: #ffffff; text-align: center;
+    height: 16px;
+}
+QProgressBar::chunk { background: #14b8a6; border-radius: 4px; }
+QTableWidget { gridline-color: #e2e8f0; background: #ffffff; }
+QHeaderView::section { background: #f1f5f9; border: none; padding: 5px; font-weight: 600; }
+QScrollArea { border: none; background: transparent; }
+"""
+
+_ESTILOS_DIAGNOSTICO = {
+    "cumple": ("#dcfce7", "#14532d", "#86efac", "✔"),
+    "insuficiente": ("#fef3c7", "#78350f", "#fcd34d", "!"),
+    "infactible": ("#fee2e2", "#7f1d1d", "#fca5a5", "✖"),
+    "neutro": ("#f1f5f9", "#334155", "#e2e8f0", "i"),
+}
+
+
+@dataclass
+class PaqueteResultado:
+    """Todo lo calculado en una corrida (en el hilo de trabajo) para mostrarlo en la ventana."""
+
+    res: ResultadoAG
+    escenario: EscenarioCiudad
+    cfg: ConfiguracionInterfaz
+    limites: LimitesCromosoma
+    params_sim: ParametrosSimulador
+    params_apt: ParametrosAptitud
+    diagnostico: DiagnosticoPlan
+    curva_png: Path
+    salidas_top3: dict
+    segundos: float
+
+
+def calcular_corrida(
+    esc: EscenarioCiudad,
+    cfg: ConfiguracionInterfaz,
+    al_terminar_generacion=None,
+) -> PaqueteResultado:
+    """Corre el AG, diagnostica el plan y genera las gráficas (sin tocar widgets)."""
+    t0 = time.perf_counter()
+    lim = cfg.a_limites_cromosoma(esc.rejilla)
+    p_sim = cfg.a_parametros_simulador()
+    p_apt = cfg.a_parametros_aptitud()
+    res = ejecutar_ag(
+        esc, lim, p_sim, p_apt, cfg.a_parametros_ag(),
+        guardar_historial_mejor=True,
+        al_terminar_generacion=al_terminar_generacion,
+    )
+    diag = diagnosticar_plan(
+        res.mejor_eval,
+        p_apt,
+        longitud_ref_unidad_km=(cfg.v_kmh * cfg.duracion_max_ruta_min) / 60.0,
+        estrategia=res.mejor_estrategia,
+        limites=lim,
+        alternativa_cumple=res.alternativa_cumple[1:] if res.alternativa_cumple else None,
+        alternativa_factible=res.alternativa_factible[1:] if res.alternativa_factible else None,
+    )
+    destino = Path(tempfile.mkdtemp(prefix="aedesgen_gui_"))
+    curva_png = graficar_curva_aptitud(res.historial, destino / "curva_aptitud.png")
+    salidas_top3 = generar_salidas_top3(res, esc, destino / "top3")
+    return PaqueteResultado(
+        res=res, escenario=esc, cfg=cfg, limites=lim, params_sim=p_sim, params_apt=p_apt,
+        diagnostico=diag, curva_png=curva_png, salidas_top3=salidas_top3,
+        segundos=time.perf_counter() - t0,
+    )
+
+
+class HiloOptimizacion(QThread):
+    """Ejecuta ``calcular_corrida`` fuera del hilo de la interfaz."""
+
+    avance = Signal(int, int, float, int)  # generación, máx. generaciones, mejor f, evaluaciones
+    terminado = Signal(object)
+    fallo = Signal(str)
+
+    def __init__(self, esc: EscenarioCiudad, cfg: ConfiguracionInterfaz) -> None:
+        super().__init__()
+        self.esc = esc
+        self.cfg = cfg
+        self._detener = False
+
+    def detener(self) -> None:
+        self._detener = True
+
+    def run(self) -> None:  # noqa: D401 (API de Qt)
+        def al_terminar(registro, n_eval):
+            self.avance.emit(registro.generacion + 1, self.cfg.max_generaciones, registro.mejor_f, n_eval)
+            return not self._detener
+
+        try:
+            self.terminado.emit(calcular_corrida(self.esc, self.cfg, al_terminar))
+        except Exception as exc:  # se muestra en la ventana en vez de cerrar la app
+            self.fallo.emit(f"{type(exc).__name__}: {exc}")
+
+
+class Tarjeta(QFrame):
+    """Indicador compacto: título, valor grande y una línea de detalle."""
+
+    def __init__(self, titulo: str) -> None:
+        super().__init__()
+        self.setObjectName("tarjeta")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 8, 12, 8)
+        lay.setSpacing(1)
+        self.lbl_titulo = QLabel(titulo)
+        self.lbl_titulo.setObjectName("tarjeta_titulo")
+        self.lbl_valor = QLabel("—")
+        self.lbl_valor.setObjectName("tarjeta_valor")
+        self.lbl_detalle = QLabel(" ")
+        self.lbl_detalle.setObjectName("tarjeta_detalle")
+        for w in (self.lbl_titulo, self.lbl_valor, self.lbl_detalle):
+            lay.addWidget(w)
+
+    def fijar(self, valor: str, detalle: str = " ", color: str = "#0f172a") -> None:
+        self.lbl_valor.setText(valor)
+        self.lbl_valor.setStyleSheet(f"color: {color};")
+        self.lbl_detalle.setText(detalle)
+
+
+def _mxn(monto: float) -> str:
+    return "$" + f"{round(float(monto)):,}".replace(",", " ")
+
 
 class VentanaAedesGen(QMainWindow):
     """Ventana principal de AedesGen (100 % local, sin servidor)."""
@@ -65,180 +253,322 @@ class VentanaAedesGen(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("AedesGen · Optimización de rutas de fumigación")
-        self.resize(1120, 720)
+        self.resize(1440, 900)
+        self.setStyleSheet(ESTILO)
 
         self.escenario_actual: EscenarioCiudad | None = None
         self.escenario_personalizado: bool = False
         self.ultimo_resultado: ResultadoAG | None = None
         self.ultimo_diagnostico: DiagnosticoPlan | None = None
+        self.ultimo_paquete: PaqueteResultado | None = None
+        self._planes: list[tuple[str, EstrategiaDecodificada]] = []
+        self._hilo: HiloOptimizacion | None = None
+        self._ms_por_eval = _MS_POR_EVAL_INICIAL
 
-        contenedor = QWidget()
-        layout_raiz = QHBoxLayout(contenedor)
+        cfg_def = ConfiguracionInterfaz()
 
-        # Panel izquierdo: selección de ciudad, carga de archivos y parámetros configurables
-        panel_izq = QWidget()
-        layout_izq = QVBoxLayout(panel_izq)
+        raiz = QWidget()
+        raiz.setObjectName("raiz")
+        lay_raiz = QHBoxLayout(raiz)
+        lay_raiz.setContentsMargins(12, 12, 12, 12)
+        lay_raiz.setSpacing(12)
 
+        # ------------------------------------------------------------------ barra lateral
+        lateral = QWidget()
+        lay_lat = QVBoxLayout(lateral)
+        lay_lat.setContentsMargins(0, 0, 6, 0)
+        lay_lat.setSpacing(6)
+
+        titulo = QLabel("AedesGen")
+        titulo.setObjectName("titulo")
+        sub = QLabel("Rutas de fumigación optimizadas con algoritmo genético")
+        sub.setObjectName("subtitulo")
+        sub.setWordWrap(True)
+        lay_lat.addWidget(titulo)
+        lay_lat.addWidget(sub)
+
+        # 1. Zona
+        g_zona = QGroupBox("1 · Zona a fumigar")
+        lz = QVBoxLayout(g_zona)
         self.combo_ciudad = QComboBox()
         self.combo_ciudad.addItems(
             [
-                "Colonia urbana 1.2×1.2 km (3 focos separados)",
-                "Tuxtla Gutiérrez real (Río Sabinal · OSM GraphML)",
+                "Colonia urbana 1.2 × 1.2 km (3 focos)",
+                "Tuxtla Gutiérrez · Río Sabinal (calles reales)",
                 "Segunda ciudad sintética (sin criaderos)",
-                "Colonia compacta 400×400 m (prueba rápida)",
+                "Colonia compacta 400 × 400 m (prueba rápida)",
             ]
         )
         self.combo_ciudad.currentIndexChanged.connect(self._on_cambio_ciudad)
-        layout_izq.addWidget(QLabel("Escenario / Ciudad:"))
-        layout_izq.addWidget(self.combo_ciudad)
-
-        fila_archivos = QHBoxLayout()
-        self.btn_cargar_calles = QPushButton("Cargar GraphML / GeoJSON...")
+        lz.addWidget(self.combo_ciudad)
+        fila = QHBoxLayout()
+        self.btn_cargar_calles = QPushButton("Calles (GraphML/GeoJSON)…")
+        self.btn_cargar_calles.setToolTip("Cargar las calles de otra colonia descargadas de OpenStreetMap")
         self.btn_cargar_calles.clicked.connect(lambda _c=False: self._dialogo_cargar_calles())
-        self.btn_cargar_csv = QPushButton("Cargar CSV riesgo/focos...")
+        self.btn_cargar_csv = QPushButton("Focos / riesgo (CSV)…")
+        self.btn_cargar_csv.setToolTip(
+            "CSV con columnas lon,lat[,peso] o x,y[,peso] (focos) o fila,col,riesgo (celdas)"
+        )
         self.btn_cargar_csv.clicked.connect(lambda _c=False: self._dialogo_cargar_csv())
-        fila_archivos.addWidget(self.btn_cargar_calles)
-        fila_archivos.addWidget(self.btn_cargar_csv)
-        layout_izq.addLayout(fila_archivos)
+        fila.addWidget(self.btn_cargar_calles)
+        fila.addWidget(self.btn_cargar_csv)
+        lz.addLayout(fila)
+        self.lbl_zona = QLabel(" ")
+        self.lbl_zona.setObjectName("nota")
+        self.lbl_zona.setWordWrap(True)
+        lz.addWidget(self.lbl_zona)
+        lay_lat.addWidget(g_zona)
 
-        form = QFormLayout()
-        self.spin_w_rio = self._dbl(0.0, 1.0, 0.4, 0.05)
-        self.spin_w_agua = self._dbl(0.0, 1.0, 0.2, 0.05)
-        self.spin_w_pob = self._dbl(0.0, 1.0, 0.3, 0.05)
-        self.spin_w_cria = self._dbl(0.0, 1.0, 0.1, 0.05)
-        self.spin_dx = self._dbl(10.0, 100.0, 50.0, 5.0)
-        self.spin_ell = self._dbl(20.0, 500.0, 150.0, 10.0)
-        self.spin_dt = self._dbl(1.0, 60.0, 20.0, 1.0)
-        self.spin_v = self._dbl(5.0, 40.0, 15.0, 1.0)
-        self.spin_tanque = self._dbl(1.0, 200.0, 15.0, 1.0)
-        self.spin_tasa = self._dbl(0.01, 10.0, 0.70, 0.05)
-        self.spin_franja = self._dbl(5.0, 300.0, 50.0, 5.0)
-        cfg_def = ConfiguracionInterfaz()
-        self.spin_B = self._dbl(500.0, 500000.0, cfg_def.B, 250.0)
-        self.spin_Qmax = self._dbl(1.0, 500.0, cfg_def.Q_max, 2.0)
-        self.spin_E_min = self._dbl(0.0, 100.0, cfg_def.E_min * 100.0, 5.0)
-        self.spin_E_min.setSuffix(" %")
+        # 2. Mapa de riesgo
+        g_riesgo = QGroupBox("2 · ¿Dónde hay más riesgo?")
+        fr = QFormLayout(g_riesgo)
+        self.spin_w_rio = self._dbl(0.0, 1.0, cfg_def.w_rio, 0.05)
+        self.spin_w_agua = self._dbl(0.0, 1.0, cfg_def.w_agua, 0.05)
+        self.spin_w_pob = self._dbl(0.0, 1.0, cfg_def.w_poblacion, 0.05)
+        self.spin_w_cria = self._dbl(0.0, 1.0, cfg_def.w_criaderos, 0.05)
+        fr.addRow("Cercanía a río", self.spin_w_rio)
+        fr.addRow("Agua estancada", self.spin_w_agua)
+        fr.addRow("Densidad de población", self.spin_w_pob)
+        fr.addRow("Criaderos / focos", self.spin_w_cria)
+        self.lbl_pesos_efectivos = QLabel(" ")
+        self.lbl_pesos_efectivos.setObjectName("nota")
+        self.lbl_pesos_efectivos.setWordWrap(True)
+        fr.addRow(self.lbl_pesos_efectivos)
+        lay_lat.addWidget(g_riesgo)
+
+        # 3. Insecticida
+        g_ins = QGroupBox("3 · Insecticida (etiqueta)")
+        fi = QFormLayout(g_ins)
+        self.spin_tasa = self._dbl(0.01, 10.0, cfg_def.tasa_l_ha, 0.05, " L/ha")
+        self.spin_franja = self._dbl(5.0, 300.0, cfg_def.ancho_franja_m, 5.0, " m")
+        fi.addRow("Dosis de etiqueta", self.spin_tasa)
+        fi.addRow("Ancho de franja", self.spin_franja)
+        lay_lat.addWidget(g_ins)
+
+        # 4. Operación y límites
+        g_op = QGroupBox("4 · Flota y límites de la jornada")
+        fo = QFormLayout(g_op)
+        self.spin_U = self._int(1, 8, cfg_def.U)
+        self.spin_U.setToolTip("Unidades disponibles; el AG decide cuántas salen")
+        self.spin_v = self._dbl(5.0, 40.0, cfg_def.v_kmh, 1.0, " km/h")
+        self.spin_tanque = self._dbl(1.0, 200.0, cfg_def.V_tanque, 1.0, " L")
+        self.spin_B = self._dbl(500.0, 500000.0, cfg_def.B, 250.0, " MXN")
+        self.spin_Qmax = self._dbl(1.0, 500.0, cfg_def.Q_max, 2.0, " L")
+        self.spin_E_min = self._dbl(0.0, 100.0, cfg_def.E_min * 100.0, 5.0, " %")
+        fo.addRow("Unidades disponibles", self.spin_U)
+        fo.addRow("Velocidad", self.spin_v)
+        fo.addRow("Tanque por unidad", self.spin_tanque)
+        fo.addRow("Presupuesto", self.spin_B)
+        fo.addRow("Insecticida máximo", self.spin_Qmax)
+        fo.addRow("Meta de riesgo cubierto", self.spin_E_min)
+        lay_lat.addWidget(g_op)
+
+        # 5. Algoritmo genético
+        g_ag = QGroupBox("5 · Algoritmo genético")
+        fa = QFormLayout(g_ag)
         self.spin_pob = self._int(4, 200, cfg_def.poblacion)
         self.spin_gen = self._int(1, 300, cfg_def.max_generaciones)
         self.spin_semilla = self._int(0, 999999, cfg_def.semilla)
+        fa.addRow("Población", self.spin_pob)
+        fa.addRow("Generaciones máx.", self.spin_gen)
+        fa.addRow("Semilla", self.spin_semilla)
+        self.lbl_estimacion = QLabel(" ")
+        self.lbl_estimacion.setObjectName("nota")
+        self.lbl_estimacion.setWordWrap(True)
+        fa.addRow(self.lbl_estimacion)
+        lay_lat.addWidget(g_ag)
 
-        form.addRow("Peso río (w₁):", self.spin_w_rio)
-        form.addRow("Peso agua (w₂):", self.spin_w_agua)
-        form.addRow("Peso población (w₃):", self.spin_w_pob)
-        form.addRow("Peso criaderos (w₄):", self.spin_w_cria)
-        form.addRow("Celda Δx (m):", self.spin_dx)
-        form.addRow("Influencia ℓ (m):", self.spin_ell)
-        form.addRow("Paso Δt (s):", self.spin_dt)
-        form.addRow("Velocidad v (km/h):", self.spin_v)
-        form.addRow("Tanque V (L):", self.spin_tanque)
-        form.addRow("Etiqueta: tasa (L/ha):", self.spin_tasa)
-        form.addRow("Etiqueta: ancho franja (m):", self.spin_franja)
-        form.addRow("Presupuesto B (MXN):", self.spin_B)
-        form.addRow("Insecticida Qmax (L):", self.spin_Qmax)
-        form.addRow("Meta cobertura Ê_min:", self.spin_E_min)
-        form.addRow("Población AG:", self.spin_pob)
-        form.addRow("Generaciones máx.:", self.spin_gen)
-        form.addRow("Semilla:", self.spin_semilla)
-        layout_izq.addLayout(form)
+        # Avanzado (plegable)
+        self.g_avanzado = QGroupBox("Opciones avanzadas del modelo")
+        self.g_avanzado.setCheckable(True)
+        self.g_avanzado.setChecked(False)
+        fav = QFormLayout(self.g_avanzado)
+        self.spin_dx = self._dbl(10.0, 100.0, cfg_def.dx, 5.0, " m")
+        self.spin_dt = self._dbl(1.0, 60.0, cfg_def.dt, 1.0, " s")
+        self.spin_ell = self._dbl(20.0, 500.0, cfg_def.ell, 10.0, " m")
+        fav.addRow("Tamaño de celda Δx", self.spin_dx)
+        fav.addRow("Paso de simulación Δt", self.spin_dt)
+        fav.addRow("Alcance de influencia ℓ", self.spin_ell)
+        self._contenido_avanzado = [self.spin_dx, self.spin_dt, self.spin_ell]
+        self.g_avanzado.toggled.connect(self._on_avanzado)
+        self._on_avanzado(False)
+        lay_lat.addWidget(self.g_avanzado)
+        lay_lat.addStretch(1)
 
-        self.btn_ejecutar = QPushButton("Ejecutar optimización AG")
-        self.btn_ejecutar.clicked.connect(lambda _c=False: self.ejecutar_optimizacion())
-        layout_izq.addWidget(self.btn_ejecutar)
+        scroll_lat = QScrollArea()
+        scroll_lat.setWidgetResizable(True)
+        scroll_lat.setWidget(lateral)
+        scroll_lat.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll_lat.setMinimumWidth(410)
 
-        self.btn_exportar = QPushButton("Exportar todo (PNG / CSV / MP4)")
-        self.btn_exportar.clicked.connect(
-            lambda _c=False: self.ejecutar_optimizacion(Path("build/salidas_gui"), generar_video=True)
-        )
-        layout_izq.addWidget(self.btn_exportar)
-
-        self.btn_video = QPushButton("Generar video MP4 (última corrida)")
-        self.btn_video.clicked.connect(
-            lambda _c=False: self.generar_video_actual(Path("build/salidas_gui/simulacion_ag.mp4"))
-        )
-        layout_izq.addWidget(self.btn_video)
-
-        self.lbl_estado = QLabel("Listo para cargar escenario.")
+        # Acciones fijas al pie de la barra lateral
+        pie = QWidget()
+        lay_pie = QVBoxLayout(pie)
+        lay_pie.setContentsMargins(0, 6, 6, 0)
+        self.btn_ejecutar = QPushButton("▶  Optimizar rutas")
+        self.btn_ejecutar.setObjectName("primario")
+        self.btn_ejecutar.clicked.connect(lambda _c=False: self.iniciar_optimizacion())
+        self.btn_detener = QPushButton("Detener y usar lo mejor encontrado")
+        self.btn_detener.setObjectName("peligro")
+        self.btn_detener.setEnabled(False)
+        self.btn_detener.clicked.connect(lambda _c=False: self.detener_optimizacion())
+        self.barra_avance = QProgressBar()
+        self.barra_avance.setRange(0, 100)
+        self.barra_avance.setValue(0)
+        self.barra_avance.setFormat("Listo")
+        fila_exp = QHBoxLayout()
+        self.btn_exportar = QPushButton("Exportar resultados…")
+        self.btn_exportar.setToolTip("PNG, CSV (generaciones y top 3), itinerario y rejilla")
+        self.btn_exportar.clicked.connect(lambda _c=False: self._dialogo_exportar())
+        self.btn_video = QPushButton("Video MP4…")
+        self.btn_video.clicked.connect(lambda _c=False: self._dialogo_video())
+        fila_exp.addWidget(self.btn_exportar)
+        fila_exp.addWidget(self.btn_video)
+        self.lbl_estado = QLabel("Elige una zona y pulsa «Optimizar rutas».")
+        self.lbl_estado.setObjectName("nota")
         self.lbl_estado.setWordWrap(True)
-        layout_izq.addWidget(self.lbl_estado)
-        layout_izq.addStretch(1)
+        for w in (self.btn_ejecutar, self.btn_detener, self.barra_avance):
+            lay_pie.addWidget(w)
+        lay_pie.addLayout(fila_exp)
+        lay_pie.addWidget(self.lbl_estado)
 
-        # Panel derecho: pestañas de gráficas, editor de rejilla, resumen e itinerario
+        col_izq = QWidget()
+        lay_izq = QVBoxLayout(col_izq)
+        lay_izq.setContentsMargins(0, 0, 0, 0)
+        lay_izq.addWidget(scroll_lat, stretch=1)
+        lay_izq.addWidget(pie)
+
+        # ------------------------------------------------------------------ panel principal
+        principal = QWidget()
+        lay_pri = QVBoxLayout(principal)
+        lay_pri.setContentsMargins(0, 0, 0, 0)
+        lay_pri.setSpacing(10)
+
+        self.lbl_diagnostico = QLabel("Ejecuta la optimización para evaluar el plan frente a los límites y la meta.")
+        self.lbl_diagnostico.setWordWrap(True)
+        self._estilo_diagnostico("neutro")
+        lay_pri.addWidget(self.lbl_diagnostico)
+
+        fila_kpi = QHBoxLayout()
+        self.kpi_riesgo = Tarjeta("Riesgo cubierto")
+        self.kpi_unidades = Tarjeta("Unidades en ruta")
+        self.kpi_insecticida = Tarjeta("Insecticida")
+        self.kpi_costo = Tarjeta("Costo de operación")
+        self.kpi_aptitud = Tarjeta("Aptitud del plan (f)")
+        for t in (self.kpi_riesgo, self.kpi_unidades, self.kpi_insecticida, self.kpi_costo, self.kpi_aptitud):
+            fila_kpi.addWidget(t)
+        lay_pri.addLayout(fila_kpi)
+
         self.tabs = QTabWidget()
-        self.txt_resumen = QTextEdit()
-        self.txt_resumen.setReadOnly(True)
-        self.txt_itinerario = QTextEdit()
-        self.txt_itinerario.setReadOnly(True)
 
-        # Pestaña 1: gráficas y mapas (Top #1 + curva de aptitud)
+        # Pestaña Simulación (principal)
+        self.vista_sim = VistaSimulacion()
+        self.vista_sim.plan_cambiado.connect(self._on_plan_cambiado)
+        self.tabs.addTab(self.vista_sim, "Simulación de la jornada")
+
+        # Pestaña Evolución del AG (gráficas)
         panel_graf = QWidget()
         grid_graf = QGridLayout(panel_graf)
-        self.lbl_img_rutas = QLabel("Ejecuta el AG para ver el mapa de riesgo y rutas.")
-        self.lbl_img_expo = QLabel("Ejecuta el AG para ver el mapa de exposición.")
-        self.lbl_img_curva = QLabel("Ejecuta el AG para ver la curva de aptitud.")
-        self.lbl_img_conc = QLabel("Ejecuta el AG para ver las curvas de concentración.")
+        self.lbl_img_rutas = QLabel("Mapa de riesgo y rutas del mejor plan")
+        self.lbl_img_expo = QLabel("Exposición acumulada al insecticida")
+        self.lbl_img_curva = QLabel("Evolución de la aptitud (mejor, media y peor)")
+        self.lbl_img_conc = QLabel("Concentración en celdas de la ruta")
         for lbl in (self.lbl_img_rutas, self.lbl_img_expo, self.lbl_img_curva, self.lbl_img_conc):
             lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            lbl.setMinimumSize(280, 200)
-        grid_graf.addWidget(self.lbl_img_rutas, 0, 0)
-        grid_graf.addWidget(self.lbl_img_expo, 0, 1)
-        grid_graf.addWidget(self.lbl_img_curva, 1, 0)
+            lbl.setMinimumSize(300, 220)
+            lbl.setObjectName("nota")
+        grid_graf.addWidget(self.lbl_img_curva, 0, 0)
+        grid_graf.addWidget(self.lbl_img_rutas, 0, 1)
+        grid_graf.addWidget(self.lbl_img_expo, 1, 0)
         grid_graf.addWidget(self.lbl_img_conc, 1, 1)
         scroll_graf = QScrollArea()
         scroll_graf.setWidgetResizable(True)
         scroll_graf.setWidget(panel_graf)
+        self.tabs.addTab(scroll_graf, "Evolución del AG y gráficas")
 
-        # Pestaña 2: Editor interactivo de rejilla (R_c y criaderos)
+        # Pestaña Top 3
+        panel_top = QWidget()
+        lay_top = QVBoxLayout(panel_top)
+        self.tabla_top3 = QTableWidget(0, 8)
+        self.tabla_top3.setHorizontalHeaderLabels(
+            ["Plan", "Estado", "Unidades", "Riesgo cubierto", "Insecticida", "Desperdicio", "Costo", "Aptitud f"]
+        )
+        self.tabla_top3.verticalHeader().setVisible(False)
+        self.tabla_top3.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.tabla_top3.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.tabla_top3.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.tabla_top3.cellDoubleClicked.connect(lambda fila, _c: self._ver_plan_en_simulacion(fila))
+        nota_top = QLabel(
+            "Los 3 planes son distintos entre sí: usan otro número de unidades o comparten a lo más "
+            "la mitad de las calles fumigadas. Doble clic en un plan para verlo en la simulación."
+        )
+        nota_top.setObjectName("nota")
+        nota_top.setWordWrap(True)
+        self.txt_resumen = QTextEdit()
+        self.txt_resumen.setReadOnly(True)
+        lay_top.addWidget(self.tabla_top3, stretch=2)
+        lay_top.addWidget(nota_top)
+        lay_top.addWidget(self.txt_resumen, stretch=1)
+        self.tabs.addTab(panel_top, "Top 3 de planes")
+
+        # Pestaña Itinerario
+        self.txt_itinerario = QTextEdit()
+        self.txt_itinerario.setReadOnly(True)
+        self.txt_itinerario.setStyleSheet("font-family: Consolas, 'DejaVu Sans Mono', monospace;")
+        self.tabs.addTab(self.txt_itinerario, "Itinerario para las brigadas")
+
+        # Pestaña Editor de rejilla
         panel_grid = QWidget()
         layout_grid = QVBoxLayout(panel_grid)
         barra_grid = QHBoxLayout()
-        self.btn_cargar_rejilla = QPushButton("Cargar / refrescar rejilla")
+        self.btn_cargar_rejilla = QPushButton("Mostrar rejilla de la zona")
         self.btn_cargar_rejilla.clicked.connect(lambda _c=False: self.cargar_escenario_actual())
-        self.btn_marcar_criadero = QPushButton("Marcar celda como criadero (1.0)")
+        self.btn_marcar_criadero = QPushButton("Marcar selección como criadero")
         self.btn_marcar_criadero.clicked.connect(lambda _c=False: self.marcar_celda_criadero())
-        self.btn_aplicar_rejilla = QPushButton("Aplicar ediciones al mapa")
+        self.btn_aplicar_rejilla = QPushButton("Aplicar cambios")
         self.btn_aplicar_rejilla.clicked.connect(lambda _c=False: self.aplicar_ediciones_rejilla())
-        self.btn_exportar_csv_grid = QPushButton("Exportar rejilla a CSV")
-        self.btn_exportar_csv_grid.clicked.connect(
-            lambda _c=False: self._exportar_rejilla_a_csv(Path("build/salidas_gui/rejilla_riesgo.csv"))
-        )
-        for btn in (
-            self.btn_cargar_rejilla,
-            self.btn_marcar_criadero,
-            self.btn_aplicar_rejilla,
-            self.btn_exportar_csv_grid,
-        ):
+        self.btn_exportar_csv_grid = QPushButton("Exportar rejilla a CSV…")
+        self.btn_exportar_csv_grid.clicked.connect(lambda _c=False: self._dialogo_exportar_rejilla())
+        for btn in (self.btn_cargar_rejilla, self.btn_marcar_criadero, self.btn_aplicar_rejilla, self.btn_exportar_csv_grid):
             barra_grid.addWidget(btn)
         layout_grid.addLayout(barra_grid)
-
+        nota_grid = QLabel(
+            "Cada celda es el índice de riesgo R (0 a 1). Edita un valor y pulsa «Aplicar cambios»; "
+            "1.00 marca un criadero. La fila 0 es el borde norte."
+        )
+        nota_grid.setObjectName("nota")
+        nota_grid.setWordWrap(True)
+        layout_grid.addWidget(nota_grid)
         self.tabla_rejilla = QTableWidget()
         layout_grid.addWidget(self.tabla_rejilla)
+        self.tabs.addTab(panel_grid, "Editor de rejilla")
 
-        self.tabs.addTab(scroll_graf, "Mapas y gráficas")
-        self.tabs.addTab(panel_grid, "Editor de rejilla (R_c y criaderos)")
-        self.tabs.addTab(self.txt_resumen, "Resumen y Top 3")
-        self.tabs.addTab(self.txt_itinerario, "Ruta imprimible")
+        lay_pri.addWidget(self.tabs, stretch=1)
 
-        panel_der = QWidget()
-        layout_der = QVBoxLayout(panel_der)
-        self.lbl_diagnostico = QLabel("Ejecuta el AG para evaluar factibilidad y meta de cobertura.")
-        self.lbl_diagnostico.setWordWrap(True)
-        self.lbl_diagnostico.setStyleSheet(
-            "padding: 8px; border-radius: 4px; background-color: #f1f5f9; color: #0f172a; font-weight: 600;"
-        )
-        layout_der.addWidget(self.lbl_diagnostico)
-        layout_der.addWidget(self.tabs)
+        divisor = QSplitter(Qt.Orientation.Horizontal)
+        divisor.addWidget(col_izq)
+        divisor.addWidget(principal)
+        divisor.setStretchFactor(0, 0)
+        divisor.setStretchFactor(1, 1)
+        divisor.setSizes([420, 1020])
+        lay_raiz.addWidget(divisor)
+        self.setCentralWidget(raiz)
 
-        layout_raiz.addWidget(panel_izq, stretch=1)
-        layout_raiz.addWidget(panel_der, stretch=2)
-        self.setCentralWidget(contenedor)
+        for sb in (self.spin_pob, self.spin_gen):
+            sb.valueChanged.connect(lambda _v: self._actualizar_estimacion())
+        self._actualizar_estimacion()
+        self._limpiar_kpis()
 
+    # ------------------------------------------------------------------ utilidades de widgets
     @staticmethod
-    def _dbl(lo: float, hi: float, val: float, step: float) -> QDoubleSpinBox:
+    def _dbl(lo: float, hi: float, val: float, step: float, sufijo: str = "") -> QDoubleSpinBox:
         sb = QDoubleSpinBox()
         sb.setRange(lo, hi)
         sb.setValue(val)
         sb.setSingleStep(step)
         sb.setDecimals(2)
+        if sufijo:
+            sb.setSuffix(sufijo)
         return sb
 
     @staticmethod
@@ -248,10 +578,76 @@ class VentanaAedesGen(QMainWindow):
         sb.setValue(val)
         return sb
 
+    def _on_avanzado(self, visible: bool) -> None:
+        for w in self._contenido_avanzado:
+            w.setVisible(visible)
+            etiqueta = self.g_avanzado.layout().labelForField(w)
+            if etiqueta is not None:
+                etiqueta.setVisible(visible)
+
     def _on_cambio_ciudad(self, _idx: int) -> None:
         self.escenario_personalizado = False
         self.escenario_actual = None
+        self.lbl_zona.setText(" ")
 
+    def _actualizar_estimacion(self) -> None:
+        n = self.spin_pob.value() * self.spin_gen.value()
+        minutos = n * self._ms_por_eval / 60000.0
+        tiempo = f"~{minutos:.0f} min" if minutos >= 1.5 else f"~{minutos * 60:.0f} s"
+        self.lbl_estimacion.setText(
+            f"Hasta {n:,} evaluaciones ({tiempo}). Se detiene antes si deja de mejorar.".replace(",", " ")
+        )
+
+    def _estilo_diagnostico(self, estado: str) -> None:
+        fondo, texto, borde, _ = _ESTILOS_DIAGNOSTICO.get(estado, _ESTILOS_DIAGNOSTICO["neutro"])
+        self.lbl_diagnostico.setStyleSheet(
+            f"padding: 10px 14px; border-radius: 8px; background: {fondo}; color: {texto}; "
+            f"border: 1px solid {borde}; font-weight: 600; font-size: 10.5pt;"
+        )
+
+    def _mostrar_diagnostico(self, diag: DiagnosticoPlan) -> None:
+        icono = _ESTILOS_DIAGNOSTICO.get(diag.estado, _ESTILOS_DIAGNOSTICO["neutro"])[3]
+        self.lbl_diagnostico.setText(f"{icono}  {diag.mensaje}")
+        self._estilo_diagnostico(diag.estado)
+
+    def _limpiar_kpis(self) -> None:
+        for t in (self.kpi_riesgo, self.kpi_unidades, self.kpi_insecticida, self.kpi_costo, self.kpi_aptitud):
+            t.fijar("—", " ", "#94a3b8")
+
+    def _actualizar_kpis(self, ev: EvaluacionObjetivos, cfg: ConfiguracionInterfaz) -> None:
+        color_meta = "#15803d" if ev.factible and ev.E_hat + 1e-12 >= cfg.E_min else "#b45309"
+        self.kpi_riesgo.fijar(f"{100 * ev.E_hat:.0f} %", f"meta {100 * cfg.E_min:.0f} %", color_meta)
+        self.kpi_unidades.fijar(f"{ev.n_unidades_activas} de {cfg.U}", f"{ev.longitud_total_km:.1f} km recorridos")
+        self.kpi_insecticida.fijar(f"{ev.Q:.1f} L", f"máximo {cfg.Q_max:.0f} L")
+        self.kpi_costo.fijar(_mxn(ev.K), f"presupuesto {_mxn(cfg.B)}")
+        self.kpi_aptitud.fijar(f"{ev.f:.3f}", f"desperdicio {100 * ev.W:.0f} %")
+
+    def _actualizar_pesos_disponibles(self, esc: EscenarioCiudad) -> None:
+        """Desactiva los pesos de capas que la zona no tiene y muestra los pesos efectivos."""
+        mr = esc.mapa_riesgo
+        capas = (
+            (self.spin_w_rio, mr.capa_rio, "río"),
+            (self.spin_w_agua, mr.capa_agua, "agua estancada"),
+            (self.spin_w_pob, mr.capa_poblacion, "población"),
+            (self.spin_w_cria, mr.capa_criaderos, "criaderos"),
+        )
+        faltan = []
+        for spin, capa, nombre in capas:
+            presente = bool(np.any(np.asarray(capa) > 0.0))
+            spin.setEnabled(presente)
+            spin.setToolTip("" if presente else f"Esta zona no tiene capa de {nombre}; el peso no se usa.")
+            if not presente:
+                faltan.append(nombre)
+        nombres = ("río", "agua", "población", "criaderos")
+        efectivos = " · ".join(
+            f"{n} {w:.2f}" for n, w in zip(nombres, mr.pesos_efectivos) if w > 0.0
+        )
+        texto = f"Pesos usados: {efectivos or 'mapa cargado directamente'}."
+        if faltan:
+            texto += f" Sin datos de {', '.join(faltan)} en esta zona."
+        self.lbl_pesos_efectivos.setText(texto)
+
+    # ------------------------------------------------------------------ configuración y zona
     def leer_configuracion(self) -> ConfiguracionInterfaz:
         """Construye la configuración validada a partir de los controles actuales."""
         return ConfiguracionInterfaz(
@@ -262,6 +658,7 @@ class VentanaAedesGen(QMainWindow):
             dx=self.spin_dx.value(),
             ell=self.spin_ell.value(),
             dt=self.spin_dt.value(),
+            U=self.spin_U.value(),
             v_kmh=self.spin_v.value(),
             V_tanque=self.spin_tanque.value(),
             tasa_l_ha=self.spin_tasa.value(),
@@ -312,6 +709,11 @@ class VentanaAedesGen(QMainWindow):
             self.escenario_actual = esc
 
         self._poblar_tabla_rejilla(esc)
+        self._actualizar_pesos_disponibles(esc)
+        self.lbl_zona.setText(
+            f"{esc.grafo.number_of_nodes()} esquinas · {esc.grafo.number_of_edges() // 2} calles · "
+            f"rejilla {esc.rejilla.ny} × {esc.rejilla.nx} celdas de {esc.rejilla.dx:.0f} m"
+        )
         return esc
 
     def _poblar_tabla_rejilla(self, esc: EscenarioCiudad) -> None:
@@ -328,11 +730,9 @@ class VentanaAedesGen(QMainWindow):
                 item = QTableWidgetItem(texto)
                 item.setData(Qt.ItemDataRole.UserRole, texto)
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                # Sombreado suave de amarillo a rojo según riesgo
-                rojo = 255
                 verde = int(255 - 155 * val)
                 azul = int(235 - 195 * val)
-                item.setBackground(QColor(rojo, max(60, verde), max(40, azul)))
+                item.setBackground(QColor(255, max(60, verde), max(40, azul)))
                 self.tabla_rejilla.setItem(r, c, item)
         self.tabla_rejilla.resizeColumnsToContents()
 
@@ -374,18 +774,18 @@ class VentanaAedesGen(QMainWindow):
         self.escenario_actual = actualizar_riesgo_escenario(esc, nueva_R, nueva_cria)
         self.escenario_personalizado = True
         self._poblar_tabla_rejilla(self.escenario_actual)
-        self.lbl_estado.setText("Ediciones de la rejilla aplicadas al mapa de riesgo.")
+        self.lbl_estado.setText("Cambios de la rejilla aplicados al mapa de riesgo.")
         return self.escenario_actual
 
     def cargar_archivo_calles(self, ruta: Path) -> EscenarioCiudad:
         """Carga un grafo vial real desde GraphML o GeoJSON y lo fija como escenario activo."""
         cfg = self.leer_configuracion()
-        esc = cargar_escenario_desde_archivo(
-            Path(ruta), dx=cfg.dx, params_riesgo=cfg.a_parametros_riesgo()
-        )
+        esc = cargar_escenario_desde_archivo(Path(ruta), dx=cfg.dx, params_riesgo=cfg.a_parametros_riesgo())
         self.escenario_actual = esc
         self.escenario_personalizado = True
         self._poblar_tabla_rejilla(esc)
+        self._actualizar_pesos_disponibles(esc)
+        self.lbl_zona.setText(f"Calles cargadas: {Path(ruta).name}")
         self.lbl_estado.setText(
             f"Calles cargadas: {Path(ruta).name} ({esc.grafo.number_of_nodes()} nodos, "
             f"{esc.grafo.number_of_edges()} aristas)."
@@ -401,6 +801,7 @@ class VentanaAedesGen(QMainWindow):
         )
         self.escenario_personalizado = True
         self._poblar_tabla_rejilla(self.escenario_actual)
+        self._actualizar_pesos_disponibles(self.escenario_actual)
         self.lbl_estado.setText(f"CSV aplicado al mapa de riesgo: {Path(ruta_csv).name}.")
         return self.escenario_actual
 
@@ -412,11 +813,14 @@ class VentanaAedesGen(QMainWindow):
             self.cargar_archivo_calles(Path(ruta))
 
     def _dialogo_cargar_csv(self) -> None:
-        ruta, _ = QFileDialog.getOpenFileName(
-            self, "Seleccionar CSV de riesgo o focos", "", "CSV (*.csv)"
-        )
+        ruta, _ = QFileDialog.getOpenFileName(self, "Seleccionar CSV de riesgo o focos", "", "CSV (*.csv)")
         if ruta:
             self.cargar_archivo_csv(Path(ruta))
+
+    def _dialogo_exportar_rejilla(self) -> None:
+        ruta, _ = QFileDialog.getSaveFileName(self, "Guardar rejilla", "rejilla_riesgo.csv", "CSV (*.csv)")
+        if ruta:
+            self._exportar_rejilla_a_csv(Path(ruta))
 
     def _exportar_rejilla_a_csv(self, ruta_csv: Path) -> Path:
         esc = self.escenario_actual or self.cargar_escenario_actual()
@@ -424,135 +828,254 @@ class VentanaAedesGen(QMainWindow):
         self.lbl_estado.setText(f"Rejilla exportada a {out}")
         return out
 
-    def generar_video_actual(self, ruta_mp4: Path) -> Path | None:
-        """Genera el video MP4 de la última corrida ejecutada."""
-        if self.escenario_actual is None or self.ultimo_resultado is None:
-            self.lbl_estado.setText("Primero ejecuta el AG antes de generar el video.")
-            return None
-        out = generar_video_simulacion_ag(
-            self.escenario_actual, self.ultimo_resultado, Path(ruta_mp4), fps=4
-        )
-        self.lbl_estado.setText(f"Video MP4 generado en {out}")
-        return out
+    # ------------------------------------------------------------------ optimización
+    def iniciar_optimizacion(self) -> None:
+        """Lanza el AG en segundo plano (botón «Optimizar rutas»)."""
+        if self._hilo is not None and self._hilo.isRunning():
+            return
+        try:
+            cfg = self.leer_configuracion()
+            esc = self.cargar_escenario_actual()
+        except Exception as exc:
+            self._mostrar_error(f"Revisa los parámetros: {exc}")
+            return
+        self.vista_sim.pausar()
+        self.btn_ejecutar.setEnabled(False)
+        self.btn_detener.setEnabled(True)
+        self.barra_avance.setRange(0, cfg.max_generaciones)
+        self.barra_avance.setValue(0)
+        self.barra_avance.setFormat("Generación 0 de %m")
+        self._estilo_diagnostico("neutro")
+        self.lbl_diagnostico.setText("Optimizando rutas… puedes detener la búsqueda en cualquier momento.")
+        self._hilo = HiloOptimizacion(esc, cfg)
+        self._hilo.avance.connect(self._on_avance)
+        self._hilo.terminado.connect(self._on_terminado)
+        self._hilo.fallo.connect(self._on_fallo)
+        self._hilo.start()
+
+    def detener_optimizacion(self) -> None:
+        if self._hilo is not None:
+            self._hilo.detener()
+            self.btn_detener.setEnabled(False)
+            self.barra_avance.setFormat("Deteniendo…")
+
+    def esperar_optimizacion(self, timeout_s: float = 600.0) -> None:
+        """Espera a que termine la corrida en segundo plano (uso en pruebas y scripts)."""
+        app = QApplication.instance()
+        inicio = time.perf_counter()
+        while self._hilo is not None and time.perf_counter() - inicio < timeout_s:
+            app.processEvents()
+            self._hilo.wait(20) if self._hilo is not None else None
+        app.processEvents()
+
+    def _on_avance(self, gen: int, total: int, mejor_f: float, n_eval: int) -> None:
+        self.barra_avance.setValue(gen)
+        self.barra_avance.setFormat(f"Generación {gen} de {total} · mejor f = {mejor_f:.3f}")
+        self.lbl_estado.setText(f"{n_eval:,} planes evaluados".replace(",", " "))
+
+    def _on_terminado(self, paquete: PaqueteResultado) -> None:
+        self._mostrar_paquete(paquete)
+        self._fin_hilo()
+
+    def _on_fallo(self, mensaje: str) -> None:
+        self._mostrar_error(f"La optimización falló: {mensaje}")
+        self._fin_hilo()
+
+    def _fin_hilo(self) -> None:
+        if self._hilo is not None:
+            self._hilo.wait()
+        self._hilo = None
+        self.btn_ejecutar.setEnabled(True)
+        self.btn_detener.setEnabled(False)
+
+    def _mostrar_error(self, mensaje: str) -> None:
+        self._estilo_diagnostico("infactible")
+        self.lbl_diagnostico.setText(f"✖  {mensaje}")
+        self.lbl_estado.setText(mensaje)
+        self.barra_avance.setFormat("Error")
 
     def ejecutar_optimizacion(
         self,
         directorio_salidas: Path | None = None,
         generar_video: bool = False,
     ) -> ResultadoAG:
-        """Carga/usa el escenario activo, corre el AG, muestra gráficas y exporta salidas."""
+        """Versión síncrona (pruebas y scripts): corre el AG, muestra resultados y exporta."""
         cfg = self.leer_configuracion()
         esc = self.cargar_escenario_actual()
-        lim = cfg.a_limites_cromosoma(esc.rejilla)
-        p_sim = cfg.a_parametros_simulador()
-        p_apt = cfg.a_parametros_aptitud()
-        p_ag = cfg.a_parametros_ag()
+        paquete = calcular_corrida(esc, cfg)
+        self._mostrar_paquete(paquete)
+        if isinstance(directorio_salidas, (str, Path)):
+            self.exportar_resultados(Path(directorio_salidas), generar_video=generar_video)
+        return paquete.res
 
-        res = ejecutar_ag(esc, lim, p_sim, p_apt, p_ag, guardar_historial_mejor=True)
-        long_ref_km = (cfg.v_kmh * cfg.duracion_max_ruta_min) / 60.0
-        diag = diagnosticar_plan(
-            res.mejor_eval,
-            p_apt,
-            longitud_ref_unidad_km=long_ref_km,
-            estrategia=res.mejor_estrategia,
-            limites=lim,
-            alternativa_cumple=res.alternativa_cumple[1:] if res.alternativa_cumple else None,
-            alternativa_factible=res.alternativa_factible[1:] if res.alternativa_factible else None,
-        )
+    def _mostrar_paquete(self, paquete: PaqueteResultado) -> None:
+        res, esc, cfg, diag = paquete.res, paquete.escenario, paquete.cfg, paquete.diagnostico
         self.escenario_actual = esc
         self.ultimo_resultado = res
         self.ultimo_diagnostico = diag
-        self._mostrar_diagnostico(diag)
+        self.ultimo_paquete = paquete
+        if res.evaluaciones > 0:
+            self._ms_por_eval = 1000.0 * paquete.segundos / res.evaluaciones
+            self._actualizar_estimacion()
 
-        lineas = [
-            f"Estado: {diag.mensaje}",
-            "",
-            f"Escenario: {esc.nombre}",
-            f"Pesos efectivos: {esc.mapa_riesgo.pesos_efectivos}",
-            f"Etiqueta: q ∈ [{cfg.q_min:.2f}, {cfg.q_max:.2f}] L/km | κ = {cfg.kappa:.1f} m²/(L·s)",
-            f"Meta de cobertura Ê_min: {cfg.E_min * 100:.0f} % | Presupuesto B: ${cfg.B:,.0f} | Qmax: {cfg.Q_max:.1f} L",
-            f"Evaluaciones del AG: {res.evaluaciones}",
-            f"Generaciones: {res.generaciones_ejecutadas} ({res.motivo_paro}) | Semilla: {res.semilla}",
-            "",
-        ]
-        for idx, (_, ev, _, _) in enumerate(res.top3, start=1):
-            if not ev.factible:
-                etiqueta_estado = "Infactible (penalizada)"
-            elif ev.cumple_meta:
-                etiqueta_estado = "Cumple meta"
-            else:
-                etiqueta_estado = "Insuficiente (< meta)"
-            lineas.append(
-                f"Top #{idx} [{etiqueta_estado}]: f={ev.f:.4f} | Ê={ev.E_hat:.4f} | Q={ev.Q:.2f} L | "
-                f"W={ev.W:.4f} | K=${ev.K:.2f} | P={ev.P:.4f} | Nu={ev.n_unidades_activas}"
+        self._mostrar_diagnostico(diag)
+        ev_plan = diag.evaluacion or res.mejor_eval
+        self._actualizar_kpis(ev_plan, cfg)
+
+        motivo = {"estancamiento": "dejó de mejorar", "max_generaciones": "llegó al máximo",
+                  "detenido": "detenido por el usuario"}.get(res.motivo_paro, res.motivo_paro)
+        self.barra_avance.setRange(0, max(1, cfg.max_generaciones))
+        self.barra_avance.setValue(res.generaciones_ejecutadas)
+        self.barra_avance.setFormat(
+            f"Listo · {res.generaciones_ejecutadas} generaciones ({motivo}) · {paquete.segundos:.0f} s"
+        )
+
+        # Planes reproducibles: top 3 y, si aplica, el plan alternativo del diagnóstico
+        self._planes = []
+        for i, (_, ev, est, _) in enumerate(res.top3, start=1):
+            self._planes.append(
+                (f"Top {i} · {ev.n_unidades_activas} u · {100 * ev.E_hat:.0f} %", est)
             )
-        self.txt_resumen.setPlainText("\n".join(lineas))
-        # El itinerario corresponde al plan del diagnóstico (puede ser la alternativa que cumple)
         est_diag = res.mejor_estrategia
         if diag.usa_alternativa:
             alt = res.alternativa_cumple if diag.cumple_meta else res.alternativa_factible
             if alt is not None:
                 est_diag = alt[2]
-                lineas.append("")
-                lineas.append(
-                    "Plan del diagnóstico (alternativa de la corrida): "
-                    f"Ê={alt[1].E_hat:.4f} | Q={alt[1].Q:.2f} L | K=${alt[1].K:.2f} | "
-                    f"Nu={alt[1].n_unidades_activas} | f={alt[1].f:.4f}"
-                )
-                self.txt_resumen.setPlainText("\n".join(lineas))
+                etiqueta = "Plan que cumple la meta" if diag.cumple_meta else "Mejor plan factible"
+                self._planes.insert(0, (f"{etiqueta} · {100 * alt[1].E_hat:.0f} %", est_diag))
+        self.vista_sim.fijar_planes([n for n, _ in self._planes])
+        self._cargar_plan_en_simulacion(0, reproducir=True)
+
+        self._llenar_top3(res, cfg, diag)
         self.txt_itinerario.setPlainText(generar_ruta_imprimible(est_diag))
-        self.lbl_estado.setText(f"{diag.mensaje} (f = {res.mejor_eval.f:.4f})")
 
-        destino_valido = (
-            Path(directorio_salidas)
-            if isinstance(directorio_salidas, (str, Path))
-            else Path(tempfile.mkdtemp(prefix="aedesgen_gui_"))
-        )
-        curva_png = graficar_curva_aptitud(res.historial, destino_valido / "curva_aptitud.png")
-        salidas_top3 = generar_salidas_top3(res, esc, destino_valido / "top3")
+        self._mostrar_imagen(self.lbl_img_curva, paquete.curva_png)
+        if paquete.salidas_top3.get("rutas"):
+            self._mostrar_imagen(self.lbl_img_rutas, paquete.salidas_top3["rutas"][0])
+        if paquete.salidas_top3.get("exposicion"):
+            self._mostrar_imagen(self.lbl_img_expo, paquete.salidas_top3["exposicion"][0])
+        if paquete.salidas_top3.get("curvas"):
+            self._mostrar_imagen(self.lbl_img_conc, paquete.salidas_top3["curvas"][0])
 
-        self._mostrar_imagen(self.lbl_img_curva, curva_png)
-        if salidas_top3["rutas"]:
-            self._mostrar_imagen(self.lbl_img_rutas, salidas_top3["rutas"][0])
-        if salidas_top3["exposicion"]:
-            self._mostrar_imagen(self.lbl_img_expo, salidas_top3["exposicion"][0])
-        if salidas_top3["curvas"]:
-            self._mostrar_imagen(self.lbl_img_conc, salidas_top3["curvas"][0])
+        self.tabs.setCurrentWidget(self.vista_sim)
+        self.lbl_estado.setText(f"{res.evaluaciones:,} planes evaluados.".replace(",", " "))
 
-        if isinstance(directorio_salidas, (str, Path)):
-            exportar_csv_generaciones(res.historial, destino_valido / "generaciones.csv")
-            exportar_tabla_top3(res, destino_valido / "top3.csv", e_min=cfg.E_min)
-            generar_ruta_imprimible(res.mejor_estrategia, destino_valido / "itinerario.txt")
-            exportar_riesgo_csv(esc, destino_valido / "rejilla_riesgo.csv")
-            if generar_video:
-                generar_video_simulacion_ag(esc, res, destino_valido / "simulacion_ag.mp4", fps=4)
-            self.lbl_estado.setText(
-                f"Exportado en {destino_valido} · {diag.mensaje}"
+    def _llenar_top3(self, res: ResultadoAG, cfg: ConfiguracionInterfaz, diag: DiagnosticoPlan) -> None:
+        self.tabla_top3.setRowCount(len(res.top3))
+        lineas = [
+            f"Estado: {diag.mensaje}",
+            "",
+            f"Escenario: {self.escenario_actual.nombre}",
+            f"Pesos efectivos: {self.escenario_actual.mapa_riesgo.pesos_efectivos}",
+            f"Etiqueta: q ∈ [{cfg.q_min:.2f}, {cfg.q_max:.2f}] L/km | κ = {cfg.kappa:.1f} m²/(L·s)",
+            f"Meta Ê_min: {cfg.E_min * 100:.0f} % | Presupuesto B: {_mxn(cfg.B)} | Qmax: {cfg.Q_max:.1f} L",
+            f"Evaluaciones del AG: {res.evaluaciones} | Generaciones: {res.generaciones_ejecutadas} "
+            f"({res.motivo_paro}) | Semilla: {res.semilla}",
+            "" if res.top3_diverso else "Aviso: no hubo 3 planes suficientemente distintos; se completó con los siguientes mejores.",
+        ]
+        for fila, (_, ev, _, _) in enumerate(res.top3):
+            if not ev.factible:
+                estado, color = "Viola límites", "#b91c1c"
+            elif ev.cumple_meta:
+                estado, color = "Cumple meta", "#15803d"
+            else:
+                estado, color = "Bajo la meta", "#b45309"
+            valores = [
+                f"Top {fila + 1}", estado, str(ev.n_unidades_activas), f"{100 * ev.E_hat:.1f} %",
+                f"{ev.Q:.1f} L", f"{100 * ev.W:.0f} %", _mxn(ev.K), f"{ev.f:.4f}",
+            ]
+            for col, v in enumerate(valores):
+                item = QTableWidgetItem(v)
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                if col == 1:
+                    item.setForeground(QColor(color))
+                self.tabla_top3.setItem(fila, col, item)
+            lineas.append(
+                f"Top #{fila + 1} [{estado}]: f={ev.f:.4f} | Ê={ev.E_hat:.4f} | Q={ev.Q:.2f} L | "
+                f"W={ev.W:.4f} | K=${ev.K:.2f} | P={ev.P:.4f} | Nu={ev.n_unidades_activas}"
             )
+        self.txt_resumen.setPlainText("\n".join(lineas))
 
-        return res
+    def _cargar_plan_en_simulacion(self, indice: int, reproducir: bool = True) -> None:
+        paquete = self.ultimo_paquete
+        if paquete is None or not (0 <= indice < len(self._planes)):
+            return
+        nombre, est = self._planes[indice]
+        datos = construir_datos_animacion(
+            paquete.escenario, est, paquete.limites, paquete.params_sim,
+            v_tanque=paquete.params_apt.V_tanque, titulo=nombre.split(" · ")[0],
+        )
+        self.vista_sim.cargar(datos, reproducir=reproducir)
 
-    def _mostrar_diagnostico(self, diag: DiagnosticoPlan) -> None:
-        estilos = {
-            "cumple": "padding: 8px; border-radius: 4px; background-color: #dcfce7; color: #14532d; font-weight: 600;",
-            "insuficiente": "padding: 8px; border-radius: 4px; background-color: #fef3c7; color: #78350f; font-weight: 600;",
-            "infactible": "padding: 8px; border-radius: 4px; background-color: #fee2e2; color: #7f1d1d; font-weight: 600;",
-        }
-        self.lbl_diagnostico.setText(diag.mensaje)
-        self.lbl_diagnostico.setStyleSheet(estilos.get(diag.estado, estilos["insuficiente"]))
+    def _on_plan_cambiado(self, indice: int) -> None:
+        self._cargar_plan_en_simulacion(indice, reproducir=True)
+
+    def _ver_plan_en_simulacion(self, fila_top3: int) -> None:
+        desplazamiento = len(self._planes) - len(self.ultimo_resultado.top3) if self.ultimo_resultado else 0
+        indice = fila_top3 + desplazamiento
+        self.vista_sim.combo_plan.setCurrentIndex(indice)
+        self.tabs.setCurrentWidget(self.vista_sim)
+
+    # ------------------------------------------------------------------ exportación
+    def exportar_resultados(self, directorio: Path, generar_video: bool = False) -> Path | None:
+        """Exporta gráficas, CSV, itinerario y rejilla de la última corrida (sin volver a correr)."""
+        paquete = self.ultimo_paquete
+        if paquete is None:
+            self.lbl_estado.setText("Primero optimiza las rutas para tener resultados que exportar.")
+            return None
+        destino = Path(directorio)
+        destino.mkdir(parents=True, exist_ok=True)
+        res, esc = paquete.res, paquete.escenario
+        graficar_curva_aptitud(res.historial, destino / "curva_aptitud.png")
+        generar_salidas_top3(res, esc, destino / "top3")
+        exportar_csv_generaciones(res.historial, destino / "generaciones.csv")
+        exportar_tabla_top3(res, destino / "top3.csv", e_min=paquete.cfg.E_min)
+        generar_ruta_imprimible(res.mejor_estrategia, destino / "itinerario.txt")
+        exportar_riesgo_csv(esc, destino / "rejilla_riesgo.csv")
+        if generar_video:
+            generar_video_simulacion_ag(esc, res, destino / "simulacion_ag.mp4", fps=4)
+        self.lbl_estado.setText(f"Resultados exportados en {destino}")
+        return destino
+
+    def _dialogo_exportar(self) -> None:
+        if self.ultimo_paquete is None:
+            self.lbl_estado.setText("Primero optimiza las rutas para tener resultados que exportar.")
+            return
+        carpeta = QFileDialog.getExistingDirectory(self, "Carpeta para los resultados")
+        if carpeta:
+            self.exportar_resultados(Path(carpeta))
+
+    def _dialogo_video(self) -> None:
+        if self.ultimo_resultado is None:
+            self.lbl_estado.setText("Primero optimiza las rutas antes de generar el video.")
+            return
+        ruta, _ = QFileDialog.getSaveFileName(self, "Guardar video", "simulacion_ag.mp4", "Video (*.mp4)")
+        if ruta:
+            self.generar_video_actual(Path(ruta))
+
+    def generar_video_actual(self, ruta_mp4: Path) -> Path | None:
+        """Genera el video MP4 de la última corrida ejecutada."""
+        if self.escenario_actual is None or self.ultimo_resultado is None:
+            self.lbl_estado.setText("Primero optimiza las rutas antes de generar el video.")
+            return None
+        out = generar_video_simulacion_ag(self.escenario_actual, self.ultimo_resultado, Path(ruta_mp4), fps=4)
+        self.lbl_estado.setText(f"Video MP4 generado en {out}")
+        return out
 
     @staticmethod
     def _mostrar_imagen(label: QLabel, ruta_png: Path) -> None:
         pix = QPixmap(str(ruta_png))
         if not pix.isNull():
             label.setPixmap(
-                pix.scaled(
-                    420,
-                    290,
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
+                pix.scaled(520, 360, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
             )
+
+    def closeEvent(self, evento) -> None:  # noqa: N802 (API de Qt)
+        if self._hilo is not None and self._hilo.isRunning():
+            self._hilo.detener()
+            self._hilo.wait(5000)
+        self.vista_sim.pausar()
+        super().closeEvent(evento)
 
 
 def lanzar_interfaz() -> int:

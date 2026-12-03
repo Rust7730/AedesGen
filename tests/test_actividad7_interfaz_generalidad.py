@@ -100,8 +100,10 @@ def test_interfaz_pyside6_headless_ejecuta_optimizacion(tmp_path: Path):
 
     # Verificar señal clicked(bool) del botón sin TypeError y vista previa embebida
     ventana.combo_ciudad.setCurrentIndex(2)  # Segunda ciudad sin criaderos (rápida)
-    ventana.btn_ejecutar.click()
+    ventana.btn_ejecutar.click()  # corre en segundo plano con barra de avance
+    ventana.esperar_optimizacion()
     assert ventana.ultimo_resultado is not None
+    assert ventana.vista_sim.lienzo.datos is not None  # la simulación animada queda cargada
     assert ventana.lbl_img_rutas.pixmap() is not None and not ventana.lbl_img_rutas.pixmap().isNull()
 
     # Probar edición interactiva en la tabla de rejilla (QTableWidget) sin redondear celdas intactas
@@ -211,5 +213,35 @@ def test_interfaz_carga_tuxtla_con_rio_desde_otro_directorio_y_muestra_diagnosti
     assert ventana.ultimo_diagnostico.estado == "insuficiente"
     assert "no alcanzada" in ventana.lbl_diagnostico.text()
     assert "Límite alcanzado" in ventana.lbl_diagnostico.text()
+    ventana.close()
+    app.processEvents()
+
+
+def test_interfaz_desactiva_pesos_sin_capa_y_permite_detener(tmp_path: Path):
+    from PySide6.QtWidgets import QApplication
+    from aedesgen.interfaz.app import VentanaAedesGen
+
+    app = QApplication.instance() or QApplication([])
+    ventana = VentanaAedesGen()
+    # La resolución de la interfaz coincide con la configuración del modelo
+    cfg_def = ConfiguracionInterfaz()
+    assert ventana.spin_dx.value() == cfg_def.dx and ventana.spin_dt.value() == cfg_def.dt
+
+    ventana.combo_ciudad.setCurrentIndex(1)  # Tuxtla: solo río y focos
+    ventana.cargar_escenario_actual()
+    assert ventana.spin_w_rio.isEnabled() and ventana.spin_w_cria.isEnabled()
+    assert not ventana.spin_w_agua.isEnabled() and not ventana.spin_w_pob.isEnabled()
+    assert "Sin datos de agua estancada, población" in ventana.lbl_pesos_efectivos.text()
+
+    # Detener en la primera generación entrega lo mejor encontrado y la simulación
+    ventana.combo_ciudad.setCurrentIndex(3)
+    ventana.spin_pob.setValue(6)
+    ventana.spin_gen.setValue(50)
+    ventana.iniciar_optimizacion()
+    ventana.detener_optimizacion()
+    ventana.esperar_optimizacion()
+    res = ventana.ultimo_resultado
+    assert res is not None and res.generaciones_ejecutadas < 50
+    assert ventana.vista_sim.combo_plan.count() >= 1
     ventana.close()
     app.processEvents()
