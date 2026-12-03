@@ -48,11 +48,16 @@ class ParametrosAptitud:
 
 @dataclass(frozen=True)
 class EvaluacionObjetivos:
-    """Métricas de objetivos, violaciones, penalización y aptitud f ∈ [0, 1]."""
+    """Métricas de objetivos, violaciones, penalización y aptitud f ∈ [0, 1].
+
+    El desperdicio se denota ``W`` (*waste*) para evitar colisión notacional con el
+    coeficiente de difusión ``D`` [m²/s]; la propiedad ``D`` se mantiene como alias de
+    compatibilidad hacia atrás.
+    """
 
     E_hat: float
     Q: float
-    D: float
+    W: float
     K: float
     P: float
     f: float
@@ -62,6 +67,11 @@ class EvaluacionObjetivos:
     violacion_K: float
     n_unidades_activas: int
     longitud_total_km: float
+
+    @property
+    def D(self) -> float:
+        """Alias de compatibilidad hacia atrás para el desperdicio W."""
+        return self.W
 
 
 def calcular_riesgo_eliminado(R: np.ndarray, s: np.ndarray) -> float:
@@ -144,16 +154,16 @@ def evaluar_objetivos(
     exposicion_total = float(np.sum(sim.E)) + max(0.0, float(sim.E_fuga))
     if exposicion_total <= 0.0:
         # Caso borde sin exposición (§10): sin división entre cero
-        D = 0.0
+        W = 0.0
         E_hat = 0.0
         f = 0.0
     else:
         E_hat = calcular_riesgo_eliminado(R, sim.s)
-        D = calcular_desperdicio(sim.E, R, sim.E_fuga)
+        W = calcular_desperdicio(sim.E, R, sim.E_fuga)
         f = (
             E_hat
             * (1.0 / (1.0 + Q / params.Q_max))
-            * (1.0 / (1.0 + D))
+            * (1.0 / (1.0 + W))
             * (1.0 / (1.0 + K / params.B))
             * P
         )
@@ -162,7 +172,7 @@ def evaluar_objetivos(
     return EvaluacionObjetivos(
         E_hat=E_hat,
         Q=Q,
-        D=D,
+        W=W,
         K=K,
         P=P,
         f=f,
@@ -185,7 +195,13 @@ def evaluar_cromosoma(
 ) -> tuple[EvaluacionObjetivos, EstrategiaDecodificada, ResultadoSimulacion]:
     """Pipeline completo: cromosoma → decodificación → simulación → objetivos y aptitud."""
     riesgos = riesgo_por_arista(escenario.aristas_celdas, escenario.mapa_riesgo.R)
-    estrategia = decodificar_cromosoma(cromosoma, escenario.grafo, limites, riesgo_aristas=riesgos)
+    estrategia = decodificar_cromosoma(
+        cromosoma,
+        escenario.grafo,
+        limites,
+        riesgo_aristas=riesgos,
+        v_tanque=params_apt.V_tanque,
+    )
     aportes, t_ini = rutas_a_aportes_por_paso(
         estrategia=estrategia,
         aristas_celdas=escenario.aristas_celdas,

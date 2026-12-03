@@ -1,4 +1,4 @@
-"""Aplicación de escritorio PySide6 para cargar ciudades, configurar parámetros y ejecutar el AG (§16–§17)."""
+"""Aplicación de escritorio PySide6 para cargar ciudades reales/CSV, editar la rejilla, correr el AG y exportar video (§16–§17)."""
 
 from __future__ import annotations
 
@@ -6,12 +6,14 @@ from pathlib import Path
 import sys
 import tempfile
 
+import numpy as np
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
     QGridLayout,
     QHBoxLayout,
@@ -20,6 +22,8 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
     QTabWidget,
     QTextEdit,
     QVBoxLayout,
@@ -29,8 +33,12 @@ from PySide6.QtWidgets import (
 from aedesgen.ag import ResultadoAG, ejecutar_ag
 from aedesgen.datos import (
     EscenarioCiudad,
+    actualizar_riesgo_escenario,
+    aplicar_csv_a_escenario,
+    cargar_escenario_desde_archivo,
     construir_colonia_prueba_sintetica,
     construir_colonia_urbana_1km,
+    exportar_riesgo_csv,
 )
 from aedesgen.interfaz.parametros import ConfiguracionInterfaz
 from aedesgen.salidas import (
@@ -38,9 +46,13 @@ from aedesgen.salidas import (
     exportar_tabla_top3,
     generar_ruta_imprimible,
     generar_salidas_top3,
+    generar_video_simulacion_ag,
     graficar_curva_aptitud,
 )
 from aedesgen.validacion_externa import construir_segunda_ciudad_sintetica
+
+RUTA_TUXTLA_GRAPHML = Path("Datos/tuxtla_sabinal.graphml")
+RUTA_TUXTLA_CSV = Path("Datos/tuxtla_sabinal_focos.csv")
 
 
 class VentanaAedesGen(QMainWindow):
@@ -49,15 +61,16 @@ class VentanaAedesGen(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("AedesGen · Optimización de rutas de fumigación")
-        self.resize(980, 660)
+        self.resize(1120, 720)
 
         self.escenario_actual: EscenarioCiudad | None = None
+        self.escenario_personalizado: bool = False
         self.ultimo_resultado: ResultadoAG | None = None
 
         contenedor = QWidget()
         layout_raiz = QHBoxLayout(contenedor)
 
-        # Panel izquierdo: selección de ciudad y parámetros configurables
+        # Panel izquierdo: selección de ciudad, carga de archivos y parámetros configurables
         panel_izq = QWidget()
         layout_izq = QVBoxLayout(panel_izq)
 
@@ -65,12 +78,23 @@ class VentanaAedesGen(QMainWindow):
         self.combo_ciudad.addItems(
             [
                 "Colonia urbana 1.2×1.2 km (3 focos separados)",
+                "Tuxtla Gutiérrez real (Río Sabinal · OSM GraphML)",
                 "Segunda ciudad sintética (sin criaderos)",
                 "Colonia compacta 400×400 m (prueba rápida)",
             ]
         )
+        self.combo_ciudad.currentIndexChanged.connect(self._on_cambio_ciudad)
         layout_izq.addWidget(QLabel("Escenario / Ciudad:"))
         layout_izq.addWidget(self.combo_ciudad)
+
+        fila_archivos = QHBoxLayout()
+        self.btn_cargar_calles = QPushButton("Cargar GraphML / GeoJSON...")
+        self.btn_cargar_calles.clicked.connect(lambda _c=False: self._dialogo_cargar_calles())
+        self.btn_cargar_csv = QPushButton("Cargar CSV riesgo/focos...")
+        self.btn_cargar_csv.clicked.connect(lambda _c=False: self._dialogo_cargar_csv())
+        fila_archivos.addWidget(self.btn_cargar_calles)
+        fila_archivos.addWidget(self.btn_cargar_csv)
+        layout_izq.addLayout(fila_archivos)
 
         form = QFormLayout()
         self.spin_w_rio = self._dbl(0.0, 1.0, 0.4, 0.05)
@@ -109,27 +133,34 @@ class VentanaAedesGen(QMainWindow):
         layout_izq.addLayout(form)
 
         self.btn_ejecutar = QPushButton("Ejecutar optimización AG")
-        self.btn_ejecutar.clicked.connect(lambda _checked=False: self.ejecutar_optimizacion())
+        self.btn_ejecutar.clicked.connect(lambda _c=False: self.ejecutar_optimizacion())
         layout_izq.addWidget(self.btn_ejecutar)
 
-        self.btn_exportar = QPushButton("Exportar salidas a build/salidas_gui")
+        self.btn_exportar = QPushButton("Exportar todo (PNG / CSV / MP4)")
         self.btn_exportar.clicked.connect(
-            lambda _checked=False: self.ejecutar_optimizacion(Path("build/salidas_gui"))
+            lambda _c=False: self.ejecutar_optimizacion(Path("build/salidas_gui"), generar_video=True)
         )
         layout_izq.addWidget(self.btn_exportar)
 
+        self.btn_video = QPushButton("Generar video MP4 (última corrida)")
+        self.btn_video.clicked.connect(
+            lambda _c=False: self.generar_video_actual(Path("build/salidas_gui/simulacion_ag.mp4"))
+        )
+        layout_izq.addWidget(self.btn_video)
+
         self.lbl_estado = QLabel("Listo para cargar escenario.")
+        self.lbl_estado.setWordWrap(True)
         layout_izq.addWidget(self.lbl_estado)
         layout_izq.addStretch(1)
 
-        # Panel derecho: pestañas de resultados, gráficas embebidas e itinerario
+        # Panel derecho: pestañas de gráficas, editor de rejilla, resumen e itinerario
         self.tabs = QTabWidget()
         self.txt_resumen = QTextEdit()
         self.txt_resumen.setReadOnly(True)
         self.txt_itinerario = QTextEdit()
         self.txt_itinerario.setReadOnly(True)
 
-        # Pestaña de gráficas y mapas (Top #1 + curva de aptitud)
+        # Pestaña 1: gráficas y mapas (Top #1 + curva de aptitud)
         panel_graf = QWidget()
         grid_graf = QGridLayout(panel_graf)
         self.lbl_img_rutas = QLabel("Ejecuta el AG para ver el mapa de riesgo y rutas.")
@@ -147,7 +178,34 @@ class VentanaAedesGen(QMainWindow):
         scroll_graf.setWidgetResizable(True)
         scroll_graf.setWidget(panel_graf)
 
+        # Pestaña 2: Editor interactivo de rejilla (R_c y criaderos)
+        panel_grid = QWidget()
+        layout_grid = QVBoxLayout(panel_grid)
+        barra_grid = QHBoxLayout()
+        self.btn_cargar_rejilla = QPushButton("Cargar / refrescar rejilla")
+        self.btn_cargar_rejilla.clicked.connect(lambda _c=False: self.cargar_escenario_actual())
+        self.btn_marcar_criadero = QPushButton("Marcar celda como criadero (1.0)")
+        self.btn_marcar_criadero.clicked.connect(lambda _c=False: self.marcar_celda_criadero())
+        self.btn_aplicar_rejilla = QPushButton("Aplicar ediciones al mapa")
+        self.btn_aplicar_rejilla.clicked.connect(lambda _c=False: self.aplicar_ediciones_rejilla())
+        self.btn_exportar_csv_grid = QPushButton("Exportar rejilla a CSV")
+        self.btn_exportar_csv_grid.clicked.connect(
+            lambda _c=False: self._exportar_rejilla_a_csv(Path("build/salidas_gui/rejilla_riesgo.csv"))
+        )
+        for btn in (
+            self.btn_cargar_rejilla,
+            self.btn_marcar_criadero,
+            self.btn_aplicar_rejilla,
+            self.btn_exportar_csv_grid,
+        ):
+            barra_grid.addWidget(btn)
+        layout_grid.addLayout(barra_grid)
+
+        self.tabla_rejilla = QTableWidget()
+        layout_grid.addWidget(self.tabla_rejilla)
+
         self.tabs.addTab(scroll_graf, "Mapas y gráficas")
+        self.tabs.addTab(panel_grid, "Editor de rejilla (R_c y criaderos)")
         self.tabs.addTab(self.txt_resumen, "Resumen y Top 3")
         self.tabs.addTab(self.txt_itinerario, "Ruta imprimible")
 
@@ -171,6 +229,10 @@ class VentanaAedesGen(QMainWindow):
         sb.setValue(val)
         return sb
 
+    def _on_cambio_ciudad(self, _idx: int) -> None:
+        self.escenario_personalizado = False
+        self.escenario_actual = None
+
     def leer_configuracion(self) -> ConfiguracionInterfaz:
         """Construye la configuración validada a partir de los controles actuales."""
         return ConfiguracionInterfaz(
@@ -192,17 +254,155 @@ class VentanaAedesGen(QMainWindow):
             semilla=self.spin_semilla.value(),
         )
 
-    def ejecutar_optimizacion(self, directorio_salidas: Path | None = None) -> ResultadoAG:
-        """Carga el escenario elegido, corre el AG y actualiza los paneles de resultados."""
+    def cargar_escenario_actual(self) -> EscenarioCiudad:
+        """Construye o reutiliza el escenario activo y puebla la tabla editable de la rejilla."""
         cfg = self.leer_configuracion()
-        p_riesgo = cfg.a_parametros_riesgo()
-        if self.combo_ciudad.currentIndex() == 0:
-            esc = construir_colonia_urbana_1km(dx=cfg.dx, params_riesgo=p_riesgo)
-        elif self.combo_ciudad.currentIndex() == 1:
-            esc = construir_segunda_ciudad_sintetica(dx=cfg.dx, params_riesgo=p_riesgo)
+        if self.escenario_personalizado and self.escenario_actual is not None:
+            esc = self.escenario_actual
         else:
-            esc = construir_colonia_prueba_sintetica(dx=cfg.dx, params_riesgo=p_riesgo)
+            p_riesgo = cfg.a_parametros_riesgo()
+            idx = self.combo_ciudad.currentIndex()
+            if idx == 0:
+                esc = construir_colonia_urbana_1km(dx=cfg.dx, params_riesgo=p_riesgo)
+            elif idx == 1:
+                if RUTA_TUXTLA_GRAPHML.exists():
+                    csv_opt = RUTA_TUXTLA_CSV if RUTA_TUXTLA_CSV.exists() else None
+                    esc = cargar_escenario_desde_archivo(
+                        RUTA_TUXTLA_GRAPHML,
+                        ruta_csv_riesgo=csv_opt,
+                        dx=cfg.dx,
+                        params_riesgo=p_riesgo,
+                        nombre="Tuxtla Gutiérrez · Río Sabinal (calles reales OSM)",
+                    )
+                else:
+                    esc = construir_colonia_urbana_1km(dx=cfg.dx, params_riesgo=p_riesgo)
+            elif idx == 2:
+                esc = construir_segunda_ciudad_sintetica(dx=cfg.dx, params_riesgo=p_riesgo)
+            else:
+                esc = construir_colonia_prueba_sintetica(dx=cfg.dx, params_riesgo=p_riesgo)
+            self.escenario_actual = esc
 
+        self._poblar_tabla_rejilla(esc)
+        return esc
+
+    def _poblar_tabla_rejilla(self, esc: EscenarioCiudad) -> None:
+        R = esc.mapa_riesgo.R
+        ny, nx = R.shape
+        self.tabla_rejilla.setRowCount(ny)
+        self.tabla_rejilla.setColumnCount(nx)
+        self.tabla_rejilla.setHorizontalHeaderLabels([str(c) for c in range(nx)])
+        self.tabla_rejilla.setVerticalHeaderLabels([str(r) for r in range(ny)])
+        for r in range(ny):
+            for c in range(nx):
+                val = float(R[r, c])
+                item = QTableWidgetItem(f"{val:.2f}")
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                # Sombreado suave de amarillo a rojo según riesgo
+                rojo = 255
+                verde = int(255 - 155 * val)
+                azul = int(235 - 195 * val)
+                item.setBackground(QColor(rojo, max(60, verde), max(40, azul)))
+                self.tabla_rejilla.setItem(r, c, item)
+        self.tabla_rejilla.resizeColumnsToContents()
+
+    def marcar_celda_criadero(self) -> None:
+        """Marca las celdas seleccionadas en el grid como criadero de riesgo máximo (1.00)."""
+        items = self.tabla_rejilla.selectedItems()
+        for item in items:
+            item.setText("1.00")
+            item.setBackground(QColor(255, 100, 40))
+        if items:
+            self.aplicar_ediciones_rejilla()
+
+    def aplicar_ediciones_rejilla(self) -> EscenarioCiudad:
+        """Lee los valores editados de QTableWidget y actualiza el escenario activo."""
+        esc = self.escenario_actual or self.cargar_escenario_actual()
+        ny, nx = esc.rejilla.shape
+        nueva_R = esc.mapa_riesgo.R.copy()
+        nueva_cria = esc.mapa_riesgo.capa_criaderos.copy()
+        for r in range(min(ny, self.tabla_rejilla.rowCount())):
+            for c in range(min(nx, self.tabla_rejilla.columnCount())):
+                item = self.tabla_rejilla.item(r, c)
+                if item is None:
+                    continue
+                try:
+                    v = float(item.text().replace(",", "."))
+                except ValueError:
+                    continue
+                v_clip = min(max(v, 0.0), 1.0)
+                nueva_R[r, c] = v_clip
+                if v_clip >= 0.99:
+                    nueva_cria[r, c] = 1.0
+        self.escenario_actual = actualizar_riesgo_escenario(esc, nueva_R, nueva_cria)
+        self.escenario_personalizado = True
+        self._poblar_tabla_rejilla(self.escenario_actual)
+        self.lbl_estado.setText("Ediciones de la rejilla aplicadas al mapa de riesgo.")
+        return self.escenario_actual
+
+    def cargar_archivo_calles(self, ruta: Path) -> EscenarioCiudad:
+        """Carga un grafo vial real desde GraphML o GeoJSON y lo fija como escenario activo."""
+        cfg = self.leer_configuracion()
+        esc = cargar_escenario_desde_archivo(
+            Path(ruta), dx=cfg.dx, params_riesgo=cfg.a_parametros_riesgo()
+        )
+        self.escenario_actual = esc
+        self.escenario_personalizado = True
+        self._poblar_tabla_rejilla(esc)
+        self.lbl_estado.setText(
+            f"Calles cargadas: {Path(ruta).name} ({esc.grafo.number_of_nodes()} nodos, "
+            f"{esc.grafo.number_of_edges()} aristas)."
+        )
+        return esc
+
+    def cargar_archivo_csv(self, ruta_csv: Path) -> EscenarioCiudad:
+        """Aplica un CSV de riesgo o focos/criaderos sobre el escenario activo."""
+        esc = self.escenario_actual or self.cargar_escenario_actual()
+        cfg = self.leer_configuracion()
+        self.escenario_actual = aplicar_csv_a_escenario(esc, Path(ruta_csv), ell_focos=cfg.ell)
+        self.escenario_personalizado = True
+        self._poblar_tabla_rejilla(self.escenario_actual)
+        self.lbl_estado.setText(f"CSV aplicado al mapa de riesgo: {Path(ruta_csv).name}.")
+        return self.escenario_actual
+
+    def _dialogo_cargar_calles(self) -> None:
+        ruta, _ = QFileDialog.getOpenFileName(
+            self, "Seleccionar archivo de calles reales", "", "Mapas (*.graphml *.geojson *.json)"
+        )
+        if ruta:
+            self.cargar_archivo_calles(Path(ruta))
+
+    def _dialogo_cargar_csv(self) -> None:
+        ruta, _ = QFileDialog.getOpenFileName(
+            self, "Seleccionar CSV de riesgo o focos", "", "CSV (*.csv)"
+        )
+        if ruta:
+            self.cargar_archivo_csv(Path(ruta))
+
+    def _exportar_rejilla_a_csv(self, ruta_csv: Path) -> Path:
+        esc = self.escenario_actual or self.cargar_escenario_actual()
+        out = exportar_riesgo_csv(esc, ruta_csv)
+        self.lbl_estado.setText(f"Rejilla exportada a {out}")
+        return out
+
+    def generar_video_actual(self, ruta_mp4: Path) -> Path | None:
+        """Genera el video MP4 de la última corrida ejecutada."""
+        if self.escenario_actual is None or self.ultimo_resultado is None:
+            self.lbl_estado.setText("Primero ejecuta el AG antes de generar el video.")
+            return None
+        out = generar_video_simulacion_ag(
+            self.escenario_actual, self.ultimo_resultado, Path(ruta_mp4), fps=4
+        )
+        self.lbl_estado.setText(f"Video MP4 generado en {out}")
+        return out
+
+    def ejecutar_optimizacion(
+        self,
+        directorio_salidas: Path | None = None,
+        generar_video: bool = False,
+    ) -> ResultadoAG:
+        """Carga/usa el escenario activo, corre el AG, muestra gráficas y exporta salidas."""
+        cfg = self.leer_configuracion()
+        esc = self.cargar_escenario_actual()
         lim = cfg.a_limites_cromosoma(esc.rejilla)
         p_sim = cfg.a_parametros_simulador()
         p_apt = cfg.a_parametros_aptitud()
@@ -223,13 +423,12 @@ class VentanaAedesGen(QMainWindow):
         for idx, (_, ev, _, _) in enumerate(res.top3, start=1):
             lineas.append(
                 f"Top #{idx}: f={ev.f:.4f} | Ê={ev.E_hat:.4f} | Q={ev.Q:.2f} L | "
-                f"D={ev.D:.4f} | K=${ev.K:.2f} | P={ev.P:.4f} | Nu={ev.n_unidades_activas}"
+                f"W={ev.W:.4f} | K=${ev.K:.2f} | P={ev.P:.4f} | Nu={ev.n_unidades_activas}"
             )
         self.txt_resumen.setPlainText("\n".join(lineas))
         self.txt_itinerario.setPlainText(generar_ruta_imprimible(res.mejor_estrategia))
         self.lbl_estado.setText(f"Completado · Mejor f = {res.mejor_eval.f:.4f}")
 
-        # Generar vista previa de gráficas en carpeta destino (o temporal)
         destino_valido = (
             Path(directorio_salidas)
             if isinstance(directorio_salidas, (str, Path))
@@ -250,6 +449,9 @@ class VentanaAedesGen(QMainWindow):
             exportar_csv_generaciones(res.historial, destino_valido / "generaciones.csv")
             exportar_tabla_top3(res, destino_valido / "top3.csv")
             generar_ruta_imprimible(res.mejor_estrategia, destino_valido / "itinerario.txt")
+            exportar_riesgo_csv(esc, destino_valido / "rejilla_riesgo.csv")
+            if generar_video:
+                generar_video_simulacion_ag(esc, res, destino_valido / "simulacion_ag.mp4", fps=4)
             self.lbl_estado.setText(
                 f"Exportado en {destino_valido} · Mejor f = {res.mejor_eval.f:.4f}"
             )

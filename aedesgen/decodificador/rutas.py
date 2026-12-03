@@ -283,11 +283,16 @@ def decodificar_cromosoma(
     G: nx.MultiDiGraph,
     limites: LimitesCromosoma,
     riesgo_aristas: Mapping[tuple[Any, Any, int], float] | None = None,
+    v_tanque: float | None = None,
 ) -> EstrategiaDecodificada:
     """Decodifica un cromosoma de U·9 genes en rutas válidas sobre G (§6).
 
-    ``riesgo_aristas`` es R̄(e) por arista (ver :func:`riesgo_por_arista`); si no se da, todas
-    las calles tienen riesgo 0 y solo se rocían con umbral 0.
+    - ``riesgo_aristas`` es R̄(e) por arista (ver :func:`riesgo_por_arista`); si no se da,
+      todas las calles tienen riesgo 0 y solo se rocían con umbral 0.
+    - El conteo de calles visitadas (``visitas_compartidas``) se comparte entre todas las
+      unidades activas para coordinar la flota y evitar duplicar fumigación sobre la misma calle.
+    - Si se pasa ``v_tanque`` (> 0), cada unidad lleva su inventario de tanque físico y deja
+      de rociar (termina la ruta) en cuanto se agota el insecticida disponible.
     """
     x = limites.recortar_cromosoma(cromosoma)
     bloque = limites.genes_por_unidad
@@ -297,6 +302,9 @@ def decodificar_cromosoma(
     activas = [a >= 0.5 for a in activaciones]
     if not any(activas):
         activas[int(np.argmax(activaciones))] = True
+
+    # Conteo compartido entre unidades activas para coordinar cobertura y evitar duplicación
+    visitas_compartidas: dict[frozenset, int] = {}
 
     rutas: list[RutaUnidad] = []
     for k in range(limites.U):
@@ -312,12 +320,15 @@ def decodificar_cromosoma(
             continue
 
         tramos: list[TramoRuta] = []
-        visitas: dict[frozenset, int] = {}
         nodo_actual = nodo_inicio
         nodo_anterior = None
         t_actual = hk
+        tanque_restante = float(v_tanque) if v_tanque is not None else math.inf
 
         for _ in range(limites.n):
+            if v_tanque is not None and tanque_restante <= 1e-9:
+                break  # tanque vacío: la unidad concluye su jornada
+
             salidas = salidas_permitidas(G, nodo_actual, nodo_anterior)
             if not salidas:
                 break  # m = 0: terminación limpia
@@ -325,7 +336,13 @@ def decodificar_cromosoma(
             arista = max(
                 salidas,
                 key=lambda e: puntaje_salida(
-                    G, e, riesgos.get(e, 0.0), visitas.get(frozenset(e[:2]), 0), w_r, w_e, theta
+                    G,
+                    e,
+                    riesgos.get(e, 0.0),
+                    visitas_compartidas.get(frozenset(e[:2]), 0),
+                    w_r,
+                    w_e,
+                    theta,
                 ),
             )
             u, v, key = arista
@@ -339,7 +356,16 @@ def decodificar_cromosoma(
                 break
 
             riesgo_e = float(riesgos.get(arista, 0.0))
-            rocia = riesgo_e >= umbral
+            quiere_rociar = riesgo_e >= umbral
+            if quiere_rociar and tanque_restante > 1e-9:
+                litros_req = qk * longitud_km
+                litros_dep = min(litros_req, tanque_restante)
+                tanque_restante -= litros_dep
+                rocia = litros_dep > 0.0
+            else:
+                litros_dep = 0.0
+                rocia = False
+
             nombre = data.get("name", "")
             if isinstance(nombre, list):
                 nombre = " / ".join(str(s) for s in nombre)
@@ -352,20 +378,22 @@ def decodificar_cromosoma(
                     longitud_km=longitud_km,
                     t_inicio=t_actual,
                     t_fin=t_actual + dt_tramo,
-                    litros_depositados=qk * longitud_km if rocia else 0.0,
+                    litros_depositados=litros_dep,
                     nombre_calle=str(nombre),
                     rocia=rocia,
                     riesgo_medio=riesgo_e,
                 )
             )
-            visitas[frozenset((u, v))] = visitas.get(frozenset((u, v)), 0) + 1
+            clave_calle = frozenset((u, v))
+            visitas_compartidas[clave_calle] = visitas_compartidas.get(clave_calle, 0) + 1
             nodo_anterior, nodo_actual = u, v
             t_actual += dt_tramo
 
         rutas.append(
             RutaUnidad(unidad_idx=k, activa=True, nodo_inicio=nodo_inicio,
-                       h_inicio=hk, t_fin=t_actual, q_l_km=qk, tramos=tramos)
+                       h_inicio=hk, t_fin=t_actual, q_l_km=qk, tramos=[])
         )
+        rutas[-1].tramos = tramos
 
     return EstrategiaDecodificada(rutas=rutas)
 

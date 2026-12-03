@@ -93,16 +93,52 @@ def test_interfaz_pyside6_headless_ejecuta_optimizacion(tmp_path: Path):
     ventana.spin_semilla.setValue(11)
 
     # Verificar señal clicked(bool) del botón sin TypeError y vista previa embebida
+    ventana.combo_ciudad.setCurrentIndex(2)  # Segunda ciudad sin criaderos (rápida)
     ventana.btn_ejecutar.click()
     assert ventana.ultimo_resultado is not None
     assert ventana.lbl_img_rutas.pixmap() is not None and not ventana.lbl_img_rutas.pixmap().isNull()
 
-    res = ventana.ejecutar_optimizacion(directorio_salidas=tmp_path)
+    # Probar edición interactiva en la tabla de rejilla (QTableWidget)
+    ventana.tabla_rejilla.item(0, 0).setText("0.95")
+    esc_edit = ventana.aplicar_ediciones_rejilla()
+    assert esc_edit.mapa_riesgo.R[0, 0] == pytest.approx(0.95)
+
+    # Probar carga de CSV de riesgo sobre el escenario
+    csv_in = tmp_path / "focos.csv"
+    csv_in.write_text("fila,col,riesgo,criadero\n0,1,0.88,1.0\n", encoding="utf-8")
+    esc_csv = ventana.cargar_archivo_csv(csv_in)
+    assert esc_csv.mapa_riesgo.R[0, 1] == pytest.approx(0.88)
+
+    # Probar carga de calles reales desde GeoJSON
+    import geopandas as gpd
+    from shapely.geometry import LineString
+
+    geojson_path = tmp_path / "calles_reales.geojson"
+    gpd.GeoDataFrame(
+        {
+            "name": ["Calle A", "Calle B", "Calle C"],
+            "geometry": [
+                LineString([(0.0, 0.0), (100.0, 0.0)]),
+                LineString([(100.0, 0.0), (100.0, 100.0)]),
+                LineString([(100.0, 100.0), (0.0, 0.0)]),
+            ],
+        },
+        crs="EPSG:32615",
+    ).to_file(geojson_path, driver="GeoJSON")
+    esc_real = ventana.cargar_archivo_calles(geojson_path)
+    assert esc_real.grafo.number_of_nodes() == 3
+
+    # Probar exportación completa incluyendo video MP4 desde la interfaz
+    res = ventana.ejecutar_optimizacion(directorio_salidas=tmp_path, generar_video=True)
     assert res.generaciones_ejecutadas >= 1
     assert "Top #1" in ventana.txt_resumen.toPlainText()
+    assert "W=" in ventana.txt_resumen.toPlainText()
     assert "ITINERARIO DE FUMIGACIÓN" in ventana.txt_itinerario.toPlainText()
     assert (tmp_path / "generaciones.csv").exists()
     assert (tmp_path / "curva_aptitud.png").exists()
+    assert (tmp_path / "rejilla_riesgo.csv").exists()
+    assert (tmp_path / "simulacion_ag.mp4").exists()
+    assert (tmp_path / "simulacion_ag.mp4").stat().st_size > 1000
     ventana.close()
     app.processEvents()
 
