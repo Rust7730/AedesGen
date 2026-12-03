@@ -27,10 +27,10 @@ class ParametrosAptitud:
 
     c_unidad: float = 1500.0   # MXN por unidad desplegada
     c_km: float = 15.0         # MXN por kilómetro recorrido
-    c_L: float = 350.0         # MXN por litro de insecticida
-    Q_max: float = 40.0        # L máximos permitidos en la jornada (> 0)
+    c_L: float = 45.0          # MXN por litro de mezcla ULV 1:9 (Aqua K-Othrine EW 20)
+    Q_max: float = 100.0       # L máximos de mezcla ULV permitidos en la jornada (> 0)
     B: float = 15000.0         # MXN de presupuesto máximo (> 0)
-    V_tanque: float = 15.0     # L de capacidad del tanque por unidad (> 0)
+    V_tanque: float = 40.0     # L de capacidad del tanque de mezcla por unidad ULV (> 0)
     factor_penalizacion: float = 10.0
 
     def __post_init__(self) -> None:

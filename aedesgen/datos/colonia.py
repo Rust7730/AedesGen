@@ -155,6 +155,85 @@ def construir_colonia_prueba_sintetica(
     )
 
 
+def construir_colonia_urbana_1km(
+    dx: float = 25.0,
+    params_riesgo: ParametrosRiesgo | None = None,
+    incluir_criaderos: bool = True,
+) -> EscenarioCiudad:
+    """Escenario urbano de 1.2 × 1.2 km (1.44 km²) con 3 focos de riesgo separados.
+
+    Diseñado para evidenciar la competencia real entre objetivos y la ventaja del AG
+    frente a búsqueda aleatoria con el mismo número de evaluaciones:
+    - Retícula vial dirigida de 13×13 esquinas cada 100 m (169 nodos, > 30 km de vialidad).
+    - Foco 1 (Noroeste): tramo ribereño (x ∈ [0, 500], y = 950) con puentes y manzanas densas.
+    - Foco 2 (Sureste): cuerpo de agua + manzanas pobladas (x ∈ [780, 1120], y ∈ [100, 420]).
+    - Foco 3 (Suroeste): criaderos + manzanas pobladas (x ∈ [100, 460], y ∈ [100, 300]).
+    - Amplias zonas de bajo riesgo en el centro y noreste donde el barrido o rutas aleatorias
+      desperdician químico (D alto) y presupuesto (K alto).
+    """
+    G = nx.MultiDiGraph()
+    coords = [float(i * 100) for i in range(13)]  # 0..1200 m
+    for iy, y in enumerate(coords):
+        for ix, x in enumerate(coords):
+            G.add_node(iy * 13 + ix, x=x, y=y)
+
+    def add_edge(u: int, v: int) -> None:
+        nu, nv = G.nodes[u], G.nodes[v]
+        geom = LineString([(nu["x"], nu["y"]), (nv["x"], nv["y"])])
+        G.add_edge(u, v, length=geom.length, geometry=geom)
+
+    for iy in range(13):
+        for ix in range(12):
+            u, v = iy * 13 + ix, iy * 13 + (ix + 1)
+            add_edge(u, v)
+            add_edge(v, u)
+
+    for ix in range(13):
+        for iy in range(12):
+            # Cauce en y=950 m (x=0..500 m): puentes solo en x=100 m y x=400 m
+            if iy == 9 and ix in (0, 2, 3, 5):
+                continue
+            u, v = iy * 13 + ix, (iy + 1) * 13 + ix
+            add_edge(u, v)
+            add_edge(v, u)
+
+    rios = [LineString([(0.0, 950.0), (500.0, 950.0)])]
+    cuerpos_agua = [box(900.0, 120.0, 1120.0, 280.0)]
+    manzanas = gpd.GeoDataFrame(
+        {
+            "poblacion": [480, 420, 500, 460, 390, 440],
+            "geometry": [
+                box(100.0, 1000.0, 300.0, 1180.0),  # Foco 1 (NO)
+                box(200.0, 800.0, 400.0, 920.0),    # Foco 1 (NO)
+                box(820.0, 280.0, 1080.0, 420.0),   # Foco 2 (SE)
+                box(780.0, 100.0, 900.0, 280.0),    # Foco 2 (SE)
+                box(100.0, 100.0, 320.0, 300.0),    # Foco 3 (SO)
+                box(320.0, 120.0, 460.0, 280.0),    # Foco 3 (SO)
+            ],
+        },
+        crs="EPSG:32615",
+    )
+    criaderos = (
+        [Point(180.0, 200.0), Point(380.0, 180.0), Point(960.0, 340.0)]
+        if incluir_criaderos
+        else None
+    )
+    p_riesgo = params_riesgo or ParametrosRiesgo(ell=120.0, pesos=(0.4, 0.2, 0.3, 0.1))
+
+    return construir_escenario_desde_capas(
+        nombre="Colonia urbana 1.2×1.2 km (3 focos separados)",
+        grafo=G,
+        rios=rios,
+        cuerpos_agua=cuerpos_agua,
+        manzanas=manzanas,
+        criaderos=criaderos,
+        dx=dx,
+        params_riesgo=p_riesgo,
+        conservar_cfc=True,
+        crs="EPSG:32615",
+    )
+
+
 def descargar_colonia_osm(
     centro_lat_lon: tuple[float, float] = COLONIA_PILOTO_DEFAULT["centro_lat_lon"],
     radio_m: int = COLONIA_PILOTO_DEFAULT["radio_m"],

@@ -161,7 +161,7 @@ def test_deposito_ql_y_balance_exacto_de_masa_hacia_simulador():
     assert masa_en_rejilla_l == pytest.approx(est.insecticida_total_l, rel=1e-9)
 
 
-@pytest.mark.kg("esquina_cercana")
+@pytest.mark.kg("gen_inicio_xy")
 def test_esquina_mas_cercana_indice_vectorizado_igual_a_fuerza_bruta():
     from aedesgen.decodificador import esquina_mas_cercana
 

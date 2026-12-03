@@ -4,6 +4,7 @@ from aedesgen.datos.colonia import (
     COLONIA_PILOTO_DEFAULT,
     EscenarioCiudad,
     construir_colonia_prueba_sintetica,
+    construir_colonia_urbana_1km,
     construir_escenario_desde_capas,
     descargar_colonia_osm,
 )
@@ -32,6 +33,7 @@ __all__ = [
     "calcular_capa_rio",
     "calcular_mapa_riesgo",
     "construir_colonia_prueba_sintetica",
+    "construir_colonia_urbana_1km",
     "construir_escenario_desde_capas",
     "descargar_colonia_osm",
     "normalizar_pesos",

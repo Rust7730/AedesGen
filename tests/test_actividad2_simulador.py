@@ -174,15 +174,20 @@ def test_supervivencia_y_calibracion_kappa():
     assert mortalidad_sim == pytest.approx(mortalidad_obj, abs=1e-3)
 
 
-@pytest.mark.kg("constante_kappa", "etiqueta_insecticida")
+@pytest.mark.kg("constante_kappa", "gen_dosis_q")
 def test_etiqueta_es_fuente_unica_de_dosis_q_y_kappa():
     from aedesgen.decodificador import LimitesCromosoma
     from aedesgen.interfaz.parametros import ConfiguracionInterfaz
     from aedesgen.simulador import (
-        ETIQUETA_SUPUESTA,
-        KAPPA_ETIQUETA_SUPUESTA,
+        ETIQUETA_OFICIAL,
+        KAPPA_ETIQUETA_OFICIAL,
         EtiquetaInsecticida,
     )
+
+    # Etiqueta oficial por defecto: Aqua K-Othrine EW 20 (0.7 L/ha, 50 m -> 3.5 L/km, κ ≈ 54.37)
+    assert ETIQUETA_OFICIAL.tasa_l_ha == pytest.approx(0.7)
+    assert ETIQUETA_OFICIAL.q_etiqueta_l_km == pytest.approx(3.5)
+    assert 50.0 < KAPPA_ETIQUETA_OFICIAL < 60.0
 
     et = EtiquetaInsecticida(tasa_l_ha=0.3, ancho_franja_m=40.0, mortalidad_etiqueta=0.9)
     # 1 km de calle con franja de 40 m cubre 4 ha -> 0.3 L/ha · 4 ha = 1.2 L/km
@@ -200,9 +205,9 @@ def test_etiqueta_es_fuente_unica_de_dosis_q_y_kappa():
     assert 1.0 - res.s[1, 1] == pytest.approx(0.9, abs=0.01)
 
     # Valores por defecto coherentes entre simulador, decodificador e interfaz
-    assert ParametrosSimulador().kappa == pytest.approx(KAPPA_ETIQUETA_SUPUESTA)
+    assert ParametrosSimulador().kappa == pytest.approx(KAPPA_ETIQUETA_OFICIAL)
     lim = LimitesCromosoma(xmin=0.0, xmax=1.0, ymin=0.0, ymax=1.0)
-    assert (lim.q_min, lim.q_max) == pytest.approx((ETIQUETA_SUPUESTA.q_min, ETIQUETA_SUPUESTA.q_max))
+    assert (lim.q_min, lim.q_max) == pytest.approx((ETIQUETA_OFICIAL.q_min, ETIQUETA_OFICIAL.q_max))
     cfg = ConfiguracionInterfaz(dt=20.0, dx=50.0)
     assert cfg.a_parametros_simulador().kappa == pytest.approx(cfg.etiqueta().kappa(cfg.lam, 20.0))
     assert cfg.a_limites_cromosoma(

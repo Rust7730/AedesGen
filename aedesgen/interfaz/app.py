@@ -27,7 +27,11 @@ from PySide6.QtWidgets import (
 )
 
 from aedesgen.ag import ResultadoAG, ejecutar_ag
-from aedesgen.datos import EscenarioCiudad, construir_colonia_prueba_sintetica
+from aedesgen.datos import (
+    EscenarioCiudad,
+    construir_colonia_prueba_sintetica,
+    construir_colonia_urbana_1km,
+)
 from aedesgen.interfaz.parametros import ConfiguracionInterfaz
 from aedesgen.salidas import (
     exportar_csv_generaciones,
@@ -60,8 +64,9 @@ class VentanaAedesGen(QMainWindow):
         self.combo_ciudad = QComboBox()
         self.combo_ciudad.addItems(
             [
-                "Colonia piloto sintética (con criaderos)",
+                "Colonia urbana 1.2×1.2 km (3 focos separados)",
                 "Segunda ciudad sintética (sin criaderos)",
+                "Colonia compacta 400×400 m (prueba rápida)",
             ]
         )
         layout_izq.addWidget(QLabel("Escenario / Ciudad:"))
@@ -77,11 +82,11 @@ class VentanaAedesGen(QMainWindow):
         self.spin_D = self._dbl(0.0, 50.0, 5.0, 0.5)
         self.spin_dt = self._dbl(1.0, 60.0, 20.0, 1.0)
         self.spin_v = self._dbl(5.0, 40.0, 15.0, 1.0)
-        self.spin_tanque = self._dbl(1.0, 200.0, 15.0, 1.0)
-        self.spin_tasa = self._dbl(0.01, 10.0, 0.2, 0.05)
+        self.spin_tanque = self._dbl(1.0, 200.0, 40.0, 5.0)
+        self.spin_tasa = self._dbl(0.01, 10.0, 0.70, 0.05)
         self.spin_franja = self._dbl(5.0, 300.0, 50.0, 5.0)
         self.spin_B = self._dbl(500.0, 500000.0, 15000.0, 500.0)
-        self.spin_Qmax = self._dbl(1.0, 500.0, 40.0, 2.0)
+        self.spin_Qmax = self._dbl(1.0, 500.0, 100.0, 5.0)
         self.spin_pob = self._int(4, 200, 12)
         self.spin_gen = self._int(1, 300, 10)
         self.spin_semilla = self._int(0, 999999, 42)
@@ -195,9 +200,11 @@ class VentanaAedesGen(QMainWindow):
         cfg = self.leer_configuracion()
         p_riesgo = cfg.a_parametros_riesgo()
         if self.combo_ciudad.currentIndex() == 0:
-            esc = construir_colonia_prueba_sintetica(dx=cfg.dx, params_riesgo=p_riesgo)
-        else:
+            esc = construir_colonia_urbana_1km(dx=cfg.dx, params_riesgo=p_riesgo)
+        elif self.combo_ciudad.currentIndex() == 1:
             esc = construir_segunda_ciudad_sintetica(dx=cfg.dx, params_riesgo=p_riesgo)
+        else:
+            esc = construir_colonia_prueba_sintetica(dx=cfg.dx, params_riesgo=p_riesgo)
 
         lim = cfg.a_limites_cromosoma(esc.rejilla)
         p_sim = cfg.a_parametros_simulador()

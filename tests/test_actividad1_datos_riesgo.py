@@ -19,6 +19,7 @@ from aedesgen.datos import (
     calcular_capa_rio,
     calcular_mapa_riesgo,
     construir_colonia_prueba_sintetica,
+    construir_colonia_urbana_1km,
     normalizar_pesos,
     preparar_grafo,
     rasterizar_arista,
@@ -188,3 +189,10 @@ def test_colonia_prueba_sintetica_completa_y_regla_celdas_rio():
     esc_sin = construir_colonia_prueba_sintetica(dx=25.0, incluir_criaderos=False)
     assert esc_sin.mapa_riesgo.tiene_criaderos is False
     assert sum(esc_sin.mapa_riesgo.pesos_efectivos) == pytest.approx(1.0)
+
+    # Escenario urbano >= 1x1 km (1.2x1.2 km, 169 nodos, 3 focos separados)
+    esc_1km = construir_colonia_urbana_1km(dx=50.0)
+    assert esc_1km.grafo.number_of_nodes() == 169
+    assert (esc_1km.rejilla.xmax - esc_1km.rejilla.xmin) >= 1200.0
+    assert (esc_1km.rejilla.ymax - esc_1km.rejilla.ymin) >= 1200.0
+    assert esc_1km.mapa_riesgo.mascara_rio.any()

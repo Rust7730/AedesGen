@@ -30,9 +30,9 @@ class ConfiguracionInterfaz:
     lam: float = 1.0 / 600.0
     t_cola: float = 1800.0
 
-    # Etiqueta del insecticida (§6, §8): fuente única de κ y del rango de dosis q.
-    # SUPUESTO: reemplazar con la tasa y el ancho de franja de la etiqueta real.
-    tasa_l_ha: float = 0.2
+    # Etiqueta oficial Aqua K-Othrine EW 20 (COFEPRIS RSCO-URB-INAC-119-340-337-02 / CENAPRECE):
+    # fuente única de κ y del rango de dosis q.
+    tasa_l_ha: float = 0.7
     ancho_franja_m: float = 50.0
     mortalidad_etiqueta: float = 0.90
 
@@ -43,12 +43,12 @@ class ConfiguracionInterfaz:
     h_ini_h: float = 17.0
     h_fin_h: float = 19.0
 
-    # Costos y cotas (§9–§11)
-    V_tanque: float = 15.0
+    # Costos y cotas (§9–§11 — mezcla ULV 1:9)
+    V_tanque: float = 40.0
     c_unidad: float = 1500.0
     c_km: float = 15.0
-    c_L: float = 350.0
-    Q_max: float = 40.0
+    c_L: float = 45.0
+    Q_max: float = 100.0
     B: float = 15000.0
 
     # Algoritmo genético (§12)

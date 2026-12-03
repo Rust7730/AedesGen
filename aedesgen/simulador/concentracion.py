@@ -45,15 +45,21 @@ class EtiquetaInsecticida:
     - Dosis por kilómetro de calle: una franja de ``ancho_franja_m`` metros a lo largo de
       1 km cubre ``ancho_franja_m / 10`` ha, así que ``q = tasa_l_ha · ancho_franja_m / 10`` [L/km].
 
-    SUPUESTO: los valores por defecto son provisionales y deben reemplazarse con la etiqueta
-    del producto que se use (tasa de aplicación y ancho efectivo de la franja de aspersión).
+    Etiqueta oficial por defecto en México (COFEPRIS RSCO-URB-INAC-119-340-337-02 /
+    CENAPRECE / NOM-032-SSA2-2014): **Aqua K-Othrine® EW 20** (Deltametrina 2.0 % EW,
+    Envu/Bayer) para nebulización espacial ULV contra *Aedes aegypti*:
+    - Tasa nominal de mezcla en etiqueta: ``0.7 L/ha`` (rango operativo 0.5–2.0 L/ha).
+    - Ancho efectivo de franja vehicular ULV: ``50 m`` (``5 ha/km`` ⇒ ``q = 3.5 L/km``).
+    - Mortalidad normativa en bioensayo lineal a 24 h (NOM-032-SSA2-2014): ``90 %``.
     """
 
-    tasa_l_ha: float = 0.2
+    tasa_l_ha: float = 0.7
     ancho_franja_m: float = 50.0
     mortalidad_etiqueta: float = 0.90
     factor_q_min: float = 0.5
     factor_q_max: float = 1.5
+    producto: str = "Aqua K-Othrine EW 20 (Deltametrina 2.0 % EW)"
+    registro_cofepris: str = "RSCO-URB-INAC-119-340-337-02"
 
     def __post_init__(self) -> None:
         if self.tasa_l_ha <= 0.0:
@@ -88,8 +94,11 @@ class EtiquetaInsecticida:
         return calibrar_kappa(self.dosis_l_m2, self.mortalidad_etiqueta, lam=lam, dt=dt)
 
 
-ETIQUETA_SUPUESTA = EtiquetaInsecticida()
-KAPPA_ETIQUETA_SUPUESTA = ETIQUETA_SUPUESTA.kappa(lam=1.0 / 600.0, dt=10.0)
+ETIQUETA_OFICIAL = EtiquetaInsecticida()
+KAPPA_ETIQUETA_OFICIAL = ETIQUETA_OFICIAL.kappa(lam=1.0 / 600.0, dt=10.0)
+# Alias de compatibilidad hacia atrás
+ETIQUETA_SUPUESTA = ETIQUETA_OFICIAL
+KAPPA_ETIQUETA_SUPUESTA = KAPPA_ETIQUETA_OFICIAL
 
 
 @dataclass(frozen=True)
@@ -101,9 +110,8 @@ class ParametrosSimulador:
     dt: float = 10.0
     lam: float = 1.0 / 600.0
     t_cola: float = 1800.0
-    # κ por defecto calibrada con la etiqueta supuesta (ver EtiquetaInsecticida); usa
-    # ``EtiquetaInsecticida.kappa(lam, dt)`` cuando cambien la etiqueta, λ o Δt.
-    kappa: float = KAPPA_ETIQUETA_SUPUESTA
+    # κ por defecto calibrada con la etiqueta oficial Aqua K-Othrine EW 20 (≈ 54.37 m²/(L·s)).
+    kappa: float = KAPPA_ETIQUETA_OFICIAL
     frontera: str = "abierta"
 
     def __post_init__(self) -> None:

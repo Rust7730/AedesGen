@@ -153,7 +153,7 @@ def test_analisis_sensibilidad_kappa_lambda_y_pesos():
         assert all(0.0 <= f <= 1.0 for f in s.mejores_f)
 
 
-@pytest.mark.kg("top3_distintos", "linea_base_aleatoria")
+@pytest.mark.kg("elitismo", "linea_base_aleatoria")
 def test_top3_con_rutas_distintas_y_busqueda_aleatoria_con_mismo_presupuesto():
     from aedesgen.ag import firma_rutas
 
