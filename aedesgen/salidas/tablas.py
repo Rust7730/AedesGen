@@ -8,7 +8,7 @@ from typing import Sequence
 
 from aedesgen.ag.algoritmo import RegistroGeneracion, ResultadoAG
 from aedesgen.ag.lineas_base import ResultadoLineaBase
-from aedesgen.decodificador.rutas import EstrategiaDecodificada
+from aedesgen.decodificador.rutas import MOTIVOS_FIN, EstrategiaDecodificada
 
 
 def formatear_hora_hhmm(segundos: float) -> str:
@@ -163,7 +163,11 @@ def generar_ruta_imprimible(
                 f"  {num:02d}. [{formatear_hora_hhmm(tramo.t_inicio)} - "
                 f"{formatear_hora_hhmm(tramo.t_fin)}] {calle} "
                 f"({tramo.longitud_m:.0f} m, {tramo.litros_depositados:.3f} L)"
+                + ("" if tramo.rocia else "  · traslado, sin rociar")
             )
+        motivo = MOTIVOS_FIN.get(getattr(ruta, "motivo_fin", ""), "")
+        if ruta.tramos and motivo:
+            lineas.append(f"  Fin de la ruta: {motivo}.")
         lineas.append("")
 
     texto = "\n".join(lineas)

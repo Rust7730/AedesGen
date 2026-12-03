@@ -100,6 +100,7 @@ class UnidadAnimada:
     x0: float
     y0: float
     tramos: list[TramoAnimado] = field(default_factory=list)
+    motivo_fin: str = ""
 
     def estado(self, t: float, v_tanque: float) -> tuple[float, float, float, str, float, bool]:
         """(x, y, rumbo, texto de estado, litros restantes, fumigando ahora)."""
@@ -119,7 +120,12 @@ class UnidadAnimada:
         ult = self.tramos[-1]
         x, y, ang = ult.punto(1.0)
         restante = max(0.0, v_tanque - gastado)
-        txt = "tanque vacío" if restante <= 0.05 * v_tanque else "terminó"
+        txt = {
+            "tanque": "terminó: tanque vacío",
+            "sin_pendientes": "terminó: sin calles pendientes",
+            "horario": "terminó: se acabó su tiempo",
+            "sin_salida": "terminó: calle sin salida",
+        }.get(self.motivo_fin, "tanque vacío" if restante <= 0.05 * v_tanque else "terminó")
         return x, y, ang, txt, restante, False
 
 
@@ -248,6 +254,7 @@ def construir_datos_animacion(
             q_l_km=ruta.q_l_km,
             x0=float(n0["x"]),
             y0=float(n0["y"]),
+            motivo_fin=getattr(ruta, "motivo_fin", ""),
         )
         for t in ruta.tramos:
             geom = G.edges[t.u, t.v, t.key].get("geometry")
