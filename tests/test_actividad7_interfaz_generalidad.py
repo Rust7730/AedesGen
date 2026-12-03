@@ -1,0 +1,102 @@
+"""Pruebas unitarias de la Actividad 7: interfaz PySide6, parámetros, segunda ciudad y datos reales."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import geopandas as gpd
+import pytest
+from shapely.geometry import box
+
+from aedesgen.ag import ParametrosAG, ejecutar_ag
+from aedesgen.aptitud import ParametrosAptitud
+from aedesgen.interfaz import ConfiguracionInterfaz
+from aedesgen.simulador import ParametrosSimulador
+from aedesgen.validacion_externa import (
+    comparar_riesgo_con_datos_reales,
+    construir_segunda_ciudad_sintetica,
+)
+
+
+@pytest.mark.kg("parametros_interfaz")
+def test_parametros_interfaz_conversion_y_renormalizacion():
+    cfg = ConfiguracionInterfaz(
+        w_rio=0.4, w_agua=0.2, w_poblacion=0.3, w_criaderos=0.1, dx=25.0, D=5.0, dt=10.0
+    )
+    w_sin = cfg.pesos_normalizados(tiene_criaderos=False)
+    assert w_sin[3] == 0.0
+    assert sum(w_sin) == pytest.approx(1.0)
+
+    p_sim = cfg.a_parametros_simulador()
+    assert p_sim.r == pytest.approx(0.08)
+    p_apt = cfg.a_parametros_aptitud()
+    assert p_apt.V_tanque == pytest.approx(15.0)
+    p_ag = cfg.a_parametros_ag()
+    assert p_ag.semilla == 42
+
+
+@pytest.mark.kg("segunda_ciudad")
+def test_generalidad_en_segunda_ciudad_sin_criaderos():
+    esc2 = construir_segunda_ciudad_sintetica(dx=50.0)
+    assert esc2.mapa_riesgo.tiene_criaderos is False
+    assert esc2.mapa_riesgo.pesos_efectivos[3] == 0.0
+    assert sum(esc2.mapa_riesgo.pesos_efectivos) == pytest.approx(1.0)
+    assert float(esc2.mapa_riesgo.R.sum()) > 0.0
+
+    cfg = ConfiguracionInterfaz(dx=50.0, dt=20.0, t_cola=120.0, U=3, n=8, h_ini_h=17.0, h_fin_h=17.1)
+    lim = cfg.a_limites_cromosoma(esc2.rejilla)
+    res = ejecutar_ag(
+        esc2,
+        lim,
+        ParametrosSimulador(dx=50.0, D=5.0, dt=20.0, lam=1.0 / 600.0, t_cola=120.0, kappa=800.0),
+        ParametrosAptitud(),
+        ParametrosAG(poblacion=6, k_torneo=3, elitismo=2, max_generaciones=2, paciencia_paro=2, semilla=3),
+    )
+    assert 0.0 <= res.mejor_eval.f <= 1.0
+    assert res.mejor_estrategia.n_unidades_activas >= 1
+
+
+@pytest.mark.kg("validacion_datos_reales")
+def test_comparacion_riesgo_con_casos_u_ovitrampas():
+    esc = construir_segunda_ciudad_sintetica(dx=50.0)
+    # 3 colonias con gradiente creciente de riesgo coincidente con casos reportados
+    colonias = gpd.GeoDataFrame(
+        {
+            "colonia": ["Norte", "Centro", "Ribera"],
+            "casos": [5, 18, 42],
+            "geometry": [
+                box(0.0, 180.0, 180.0, 240.0),
+                box(200.0, 100.0, 380.0, 220.0),
+                box(220.0, 60.0, 520.0, 180.0),
+            ],
+        }
+    )
+    val = comparar_riesgo_con_datos_reales(esc.rejilla, esc.mapa_riesgo.R, colonias, col_valor="casos")
+    assert val.n_zonas == 3
+    assert -1.0 <= val.spearman_rho <= 1.0
+    assert -1.0 <= val.pearson_r <= 1.0
+
+
+@pytest.mark.kg("interfaz_grafica", "parametros_interfaz")
+def test_interfaz_pyside6_headless_ejecuta_optimizacion(tmp_path: Path):
+    from PySide6.QtWidgets import QApplication
+    from aedesgen.interfaz.app import VentanaAedesGen
+
+    app = QApplication.instance() or QApplication([])
+    ventana = VentanaAedesGen()
+    ventana.combo_ciudad.setCurrentIndex(1)  # Segunda ciudad sin criaderos
+    ventana.spin_pob.setValue(6)
+    ventana.spin_gen.setValue(2)
+    ventana.spin_semilla.setValue(11)
+
+    res = ventana.ejecutar_optimizacion(directorio_salidas=tmp_path)
+    assert res.generaciones_ejecutadas >= 1
+    assert "Top #1" in ventana.txt_resumen.toPlainText()
+    assert "ITINERARIO DE FUMIGACIÓN" in ventana.txt_itinerario.toPlainText()
+    assert (tmp_path / "generaciones.csv").exists()
+    assert (tmp_path / "curva_aptitud.png").exists()
+    ventana.close()
+    app.processEvents()

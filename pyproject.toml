@@ -14,6 +14,7 @@ dependencies = [
     "matplotlib>=3.8",
     "imageio>=2.34",
     "imageio-ffmpeg>=0.5",
+    "PySide6>=6.7",
 ]
 
 [tool.pytest.ini_options]
