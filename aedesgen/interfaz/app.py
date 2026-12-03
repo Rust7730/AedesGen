@@ -23,7 +23,7 @@ import time
 
 import numpy as np
 from PySide6.QtCore import QThread, Qt, Signal
-from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtGui import QColor, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -87,7 +87,7 @@ RUTA_TUXTLA_CSV = _DIR_DATOS / "tuxtla_sabinal_focos.csv"
 _MS_POR_EVAL_INICIAL = 35.0
 
 ESTILO = """
-QMainWindow, QWidget#raiz { background: #f8fafc; }
+QMainWindow, QWidget#raiz, QWidget#lateral { background: #f8fafc; }
 QWidget { font-size: 10pt; color: #0f172a; }
 QGroupBox {
     background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px;
@@ -140,6 +140,41 @@ _ESTILOS_DIAGNOSTICO = {
     "infactible": ("#fee2e2", "#7f1d1d", "#fca5a5", "✖"),
     "neutro": ("#f1f5f9", "#334155", "#e2e8f0", "i"),
 }
+
+
+def aplicar_tema_claro(app: QApplication) -> None:
+    """Fuerza el estilo Fusion con paleta clara.
+
+    Con Windows en modo oscuro, Qt toma una paleta oscura y los campos quedaban con fondo negro
+    y texto oscuro (ilegibles). La interfaz se diseñó en claro, así que se fija aquí.
+    """
+    app.setStyle("Fusion")
+    hints = app.styleHints()
+    if hasattr(hints, "setColorScheme") and hasattr(Qt, "ColorScheme"):
+        hints.setColorScheme(Qt.ColorScheme.Light)
+    pal = QPalette()
+    colores = {
+        QPalette.ColorRole.Window: "#f8fafc",
+        QPalette.ColorRole.WindowText: "#0f172a",
+        QPalette.ColorRole.Base: "#ffffff",
+        QPalette.ColorRole.AlternateBase: "#f1f5f9",
+        QPalette.ColorRole.Text: "#0f172a",
+        QPalette.ColorRole.PlaceholderText: "#94a3b8",
+        QPalette.ColorRole.Button: "#ffffff",
+        QPalette.ColorRole.ButtonText: "#0f172a",
+        QPalette.ColorRole.BrightText: "#ffffff",
+        QPalette.ColorRole.Highlight: "#0f766e",
+        QPalette.ColorRole.HighlightedText: "#ffffff",
+        QPalette.ColorRole.ToolTipBase: "#ffffff",
+        QPalette.ColorRole.ToolTipText: "#0f172a",
+        QPalette.ColorRole.Link: "#0f766e",
+    }
+    for rol, color in colores.items():
+        pal.setColor(QPalette.ColorGroup.All, rol, QColor(color))
+    for rol in (QPalette.ColorRole.Text, QPalette.ColorRole.WindowText, QPalette.ColorRole.ButtonText):
+        pal.setColor(QPalette.ColorGroup.Disabled, rol, QColor("#94a3b8"))
+    pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Base, QColor("#f1f5f9"))
+    app.setPalette(pal)
 
 
 @dataclass
@@ -253,7 +288,15 @@ class VentanaAedesGen(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("AedesGen · Optimización de rutas de fumigación")
-        self.resize(1440, 900)
+        app = QApplication.instance()
+        if app is not None:
+            aplicar_tema_claro(app)
+        # Tamaño acorde a la pantalla (con escala de Windows al 125–150 % 1440×900 no cabe)
+        pantalla = self.screen().availableGeometry() if self.screen() is not None else None
+        if pantalla is not None:
+            self.resize(min(1440, int(0.95 * pantalla.width())), min(900, int(0.9 * pantalla.height())))
+        else:
+            self.resize(1440, 900)
         self.setStyleSheet(ESTILO)
 
         self.escenario_actual: EscenarioCiudad | None = None
@@ -275,6 +318,7 @@ class VentanaAedesGen(QMainWindow):
 
         # ------------------------------------------------------------------ barra lateral
         lateral = QWidget()
+        lateral.setObjectName("lateral")
         lay_lat = QVBoxLayout(lateral)
         lay_lat.setContentsMargins(0, 0, 6, 0)
         lay_lat.setSpacing(6)
@@ -1081,7 +1125,7 @@ class VentanaAedesGen(QMainWindow):
 def lanzar_interfaz() -> int:
     app = QApplication.instance() or QApplication(sys.argv)
     ventana = VentanaAedesGen()
-    ventana.show()
+    ventana.showMaximized()
     return app.exec()
 
 
