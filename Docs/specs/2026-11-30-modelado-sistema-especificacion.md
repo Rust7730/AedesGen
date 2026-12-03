@@ -243,3 +243,18 @@ En la simulación, clic en una celda del mapa muestra su gráfica (Ctrl + clic c
 - Riesgo $R_c$, exposición $E_c$ y mortalidad estimada $1 - s_c$, y si la celda recibió producto
   directo, solo por difusión o nada. Se calcula solo para el plan que se está viendo, por lo que
   no afecta el tiempo del AG.
+
+### 10.9 Presupuesto y flota («¿qué pasaría si…?»)
+
+Ê, Q, W, K y los kilómetros de un plan no dependen de $B$, $Q_{\max}$ ni $\hat{E}_{\min}$; solo $P$,
+la factibilidad, la meta y $f$ cambian. Por eso, al mover presupuesto, insecticida máximo, meta o
+unidades disponibles, la interfaz vuelve a juzgar al instante los planes que el AG ya evaluó
+(`reajustar_evaluacion`, `analizar_escenario`) y actualiza el aviso, los indicadores y el plan de
+la simulación, sin volver a simular. Cambiar zona, pesos, etiqueta, velocidad, tanque, Δx, Δt o ℓ
+sí cambia rutas o física: la interfaz lo indica y pide volver a optimizar.
+
+La pestaña *Presupuesto y flota* muestra, para 1…U unidades disponibles, la mayor cobertura sin
+pasar $Q_{\max}$, su costo y si alcanzan el dinero y la meta, y el **presupuesto mínimo para la
+meta** (plan más barato con $\hat{E} \ge \hat{E}_{\min}$). *Explorar flota* corre el AG con 1…U
+unidades sin topes para tener planes de todos los tamaños (en Tuxtla: 3 unidades y \$4 722 para
+llegar a 50 %; con 4 se cubre 52 % y más unidades ya no mejoran con tanque de 15 L y 20 min).
