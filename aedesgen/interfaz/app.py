@@ -450,7 +450,15 @@ class VentanaAedesGen(QMainWindow):
 
         res = ejecutar_ag(esc, lim, p_sim, p_apt, p_ag, guardar_historial_mejor=True)
         long_ref_km = (cfg.v_kmh * cfg.duracion_max_ruta_min) / 60.0
-        diag = diagnosticar_plan(res.mejor_eval, p_apt, longitud_ref_unidad_km=long_ref_km)
+        diag = diagnosticar_plan(
+            res.mejor_eval,
+            p_apt,
+            longitud_ref_unidad_km=long_ref_km,
+            estrategia=res.mejor_estrategia,
+            limites=lim,
+            alternativa_cumple=res.alternativa_cumple[1:] if res.alternativa_cumple else None,
+            alternativa_factible=res.alternativa_factible[1:] if res.alternativa_factible else None,
+        )
         self.escenario_actual = esc
         self.ultimo_resultado = res
         self.ultimo_diagnostico = diag
@@ -479,7 +487,20 @@ class VentanaAedesGen(QMainWindow):
                 f"W={ev.W:.4f} | K=${ev.K:.2f} | P={ev.P:.4f} | Nu={ev.n_unidades_activas}"
             )
         self.txt_resumen.setPlainText("\n".join(lineas))
-        self.txt_itinerario.setPlainText(generar_ruta_imprimible(res.mejor_estrategia))
+        # El itinerario corresponde al plan del diagnóstico (puede ser la alternativa que cumple)
+        est_diag = res.mejor_estrategia
+        if diag.usa_alternativa:
+            alt = res.alternativa_cumple if diag.cumple_meta else res.alternativa_factible
+            if alt is not None:
+                est_diag = alt[2]
+                lineas.append("")
+                lineas.append(
+                    "Plan del diagnóstico (alternativa de la corrida): "
+                    f"Ê={alt[1].E_hat:.4f} | Q={alt[1].Q:.2f} L | K=${alt[1].K:.2f} | "
+                    f"Nu={alt[1].n_unidades_activas} | f={alt[1].f:.4f}"
+                )
+                self.txt_resumen.setPlainText("\n".join(lineas))
+        self.txt_itinerario.setPlainText(generar_ruta_imprimible(est_diag))
         self.lbl_estado.setText(f"{diag.mensaje} (f = {res.mejor_eval.f:.4f})")
 
         destino_valido = (

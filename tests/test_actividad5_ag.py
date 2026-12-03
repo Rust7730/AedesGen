@@ -213,3 +213,15 @@ def test_sensibilidad_pesos_en_tuxtla_real_y_en_escenario_sin_rio():
     # Con (0.4, 0.2, 0.3, 0.1) sobre capas presentes (rio, criaderos) -> w_ef = (0.80, 0.00, 0.00, 0.20)
     assert sens_tux[2].etiquetas[0] == "w=(0.80,0.00,0.00,0.20)"
     assert all(0.0 <= f <= 1.0 for f in sens_tux[2].mejores_f)
+
+
+def test_resultado_ag_guarda_alternativas_factible_y_que_cumple_meta():
+    from dataclasses import replace
+
+    esc, lim, ps, pa = _setup_rapido()
+    pag = ParametrosAG(poblacion=6, k_torneo=3, elitismo=2, max_generaciones=2, paciencia_paro=2)
+    res = ejecutar_ag(esc, lim, ps, replace(pa, E_min=0.0), pag)
+    assert res.alternativa_factible is not None and res.alternativa_factible[1].factible
+    assert res.alternativa_cumple is not None and res.alternativa_cumple[1].cumple_meta
+    res_imposible = ejecutar_ag(esc, lim, ps, replace(pa, E_min=1.0), pag)
+    assert res_imposible.alternativa_cumple is None

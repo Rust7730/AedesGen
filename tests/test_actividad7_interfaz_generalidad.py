@@ -209,6 +209,7 @@ def test_interfaz_carga_tuxtla_con_rio_desde_otro_directorio_y_muestra_diagnosti
     ventana.spin_E_min.setValue(99.0)
     ventana.ejecutar_optimizacion()
     assert ventana.ultimo_diagnostico.estado == "insuficiente"
-    assert "solo se cubre" in ventana.lbl_diagnostico.text()
+    assert "no alcanzada" in ventana.lbl_diagnostico.text()
+    assert "Límite alcanzado" in ventana.lbl_diagnostico.text()
     ventana.close()
     app.processEvents()

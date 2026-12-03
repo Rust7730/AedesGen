@@ -77,6 +77,10 @@ class ResultadoAG:
     motivo_paro: str = ""
     semilla: int = 42
     evaluaciones: int = 0
+    # Alternativas de toda la corrida para el diagnóstico frente a la meta Ê_min:
+    # plan factible de mayor f que cumple la meta, y plan factible de mayor f (aunque no la cumpla).
+    alternativa_cumple: tuple[np.ndarray, EvaluacionObjetivos, EstrategiaDecodificada] | None = None
+    alternativa_factible: tuple[np.ndarray, EvaluacionObjetivos, EstrategiaDecodificada] | None = None
 
 
 def firma_rutas(estrategia: EstrategiaDecodificada) -> tuple:
@@ -179,6 +183,9 @@ def ejecutar_ag(
     n_evaluaciones = 0
     # Archivo de toda la corrida: mejor cromosoma por firma de rutas (para un top 3 distinto)
     archivo: dict[tuple, tuple[float, np.ndarray]] = {}
+    # Mejores alternativas para el diagnóstico (no alteran la búsqueda)
+    alt_cumple: tuple[float, np.ndarray] | None = None
+    alt_factible: tuple[float, np.ndarray] | None = None
 
     for gen in range(cfg.max_generaciones):
         evaluaciones = []
@@ -194,6 +201,10 @@ def ejecutar_ag(
             previo = archivo.get(firma)
             if previo is None or ev.f > previo[0]:
                 archivo[firma] = (ev.f, poblacion[i].copy())
+            if ev.factible and (alt_factible is None or ev.f > alt_factible[0]):
+                alt_factible = (ev.f, poblacion[i].copy())
+            if ev.cumple_meta and (alt_cumple is None or ev.f > alt_cumple[0]):
+                alt_cumple = (ev.f, poblacion[i].copy())
 
         orden = np.argsort(-aptitudes)
         idx_mejor = int(orden[0])
@@ -284,6 +295,17 @@ def ejecutar_ag(
         top3.append((cand, ev, est, sim))
 
     mejor_crom, mejor_eval, mejor_est, mejor_sim = top3[0]
+
+    def _reevaluar(par: tuple[float, np.ndarray] | None):
+        if par is None:
+            return None
+        ev_a, est_a, _ = evaluar_cromosoma(
+            par[1], escenario, limites, params_sim, params_apt, guardar_historial=False
+        )
+        return (par[1], ev_a, est_a)
+
+    alternativa_cumple = _reevaluar(alt_cumple)
+    alternativa_factible = _reevaluar(alt_factible)
     return ResultadoAG(
         mejor_cromosoma=mejor_crom,
         mejor_eval=mejor_eval,
@@ -295,4 +317,6 @@ def ejecutar_ag(
         motivo_paro=motivo_paro,
         semilla=cfg.semilla,
         evaluaciones=n_evaluaciones,
+        alternativa_cumple=alternativa_cumple,
+        alternativa_factible=alternativa_factible,
     )
