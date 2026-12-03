@@ -1,0 +1,153 @@
+"""Pruebas unitarias de la Actividad 5: AG, 3 líneas base, robustez y sensibilidad (§12, §14)."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from aedesgen.ag import (
+    ParametrosAG,
+    cruza_blx_alpha,
+    ejecutar_ag,
+    ejecutar_analisis_sensibilidad,
+    ejecutar_validacion_robustez,
+    evaluar_linea_base_aleatoria,
+    evaluar_linea_base_barrido,
+    evaluar_linea_base_orilla_rio,
+    inicializar_poblacion,
+    mutacion_gaussiana,
+    recortar_a_rango,
+    seleccion_torneo,
+)
+from aedesgen.aptitud import ParametrosAptitud
+from aedesgen.datos import construir_colonia_prueba_sintetica
+from aedesgen.decodificador import LimitesCromosoma
+from aedesgen.simulador import ParametrosSimulador
+
+
+def _setup_rapido():
+    esc = construir_colonia_prueba_sintetica(dx=50.0)
+    lim = LimitesCromosoma(
+        xmin=0.0,
+        xmax=400.0,
+        ymin=0.0,
+        ymax=400.0,
+        U=3,
+        n=10,
+        h_ini=0.0,
+        h_fin=600.0,
+        q_min=0.5,
+        q_max=3.0,
+    )
+    params_sim = ParametrosSimulador(
+        dx=50.0, D=5.0, dt=20.0, lam=1.0 / 600.0, t_cola=120.0, kappa=800.0
+    )
+    params_apt = ParametrosAptitud(Q_max=40.0, B=15000.0, V_tanque=15.0)
+    return esc, lim, params_sim, params_apt
+
+
+@pytest.mark.kg("poblacion_ag", "seleccion_torneo", "cruza_blx", "mutacion_gaussiana", "recorte_rango")
+def test_operadores_ag_basicos_y_recorte_estricto():
+    _, lim, _, _ = _setup_rapido()
+    rng = np.random.default_rng(7)
+    low, high = lim.limites_vectores()
+
+    pob = inicializar_poblacion(lim, n_ind=12, rng=rng)
+    assert pob.shape == (12, lim.n_genes)
+    assert np.all(pob >= low) and np.all(pob <= high)
+
+    apt = np.linspace(0.1, 0.9, 12)
+    # Con k_torneo = 12 siempre gana el máximo (índice 11)
+    assert seleccion_torneo(apt, k_torneo=12, rng=rng) == 11
+    # Con k_torneo = 3 devuelve un índice válido
+    ganador = seleccion_torneo(apt, k_torneo=3, rng=rng)
+    assert 0 <= ganador < 12
+
+    h1, h2 = cruza_blx_alpha(pob[0], pob[1], alpha=0.5, rng=rng)
+    assert h1.shape == pob[0].shape and h2.shape == pob[1].shape
+
+    mut = mutacion_gaussiana(h1, low, high, prob_mut=1.0, sigma_rel=0.10, rng=rng)
+    assert not np.allclose(mut, h1)
+
+    rec = recortar_a_rango(mut, lim)
+    assert np.all(rec >= low) and np.all(rec <= high)
+
+
+@pytest.mark.kg("elitismo", "criterio_paro", "semilla_aleatoria", "poblacion_ag")
+def test_ag_reproducibilidad_elitismo_y_paro():
+    esc, lim, params_sim, params_apt = _setup_rapido()
+    cfg = ParametrosAG(
+        poblacion=8,
+        k_torneo=3,
+        elitismo=2,
+        max_generaciones=4,
+        paciencia_paro=3,
+        semilla=99,
+    )
+    res1 = ejecutar_ag(esc, lim, params_sim, params_apt, cfg)
+    res2 = ejecutar_ag(esc, lim, params_sim, params_apt, cfg)
+
+    # Reproducibilidad exacta con misma semilla
+    assert res1.mejor_eval.f == pytest.approx(res2.mejor_eval.f)
+    assert np.allclose(res1.mejor_cromosoma, res2.mejor_cromosoma)
+    assert len(res1.top3) == 3
+
+    # Elitismo garantiza mejor_f monótonamente no decreciente
+    curva = [r.mejor_f for r in res1.historial]
+    assert all(curva[i + 1] >= curva[i] - 1e-12 for i in range(len(curva) - 1))
+
+    # Criterio de paro por estancamiento con paciencia=1 detiene antes de max_generaciones=20
+    cfg_paro = ParametrosAG(
+        poblacion=6, k_torneo=3, elitismo=2, max_generaciones=20, paciencia_paro=1,
+        umbral_mejora_rel=10.0, semilla=5,
+    )
+    res_paro = ejecutar_ag(esc, lim, params_sim, params_apt, cfg_paro)
+    assert res_paro.motivo_paro == "estancamiento"
+    assert res_paro.generaciones_ejecutadas < 20
+
+
+@pytest.mark.kg("linea_base_barrido", "linea_base_aleatoria", "linea_base_orilla_rio")
+def test_tres_lineas_base_evaluadas_con_misma_aptitud():
+    esc, lim, params_sim, params_apt = _setup_rapido()
+    lb1 = evaluar_linea_base_barrido(esc, lim, params_sim, params_apt)
+    lb2 = evaluar_linea_base_aleatoria(esc, lim, params_sim, params_apt, n_muestras=5, semilla=11)
+    lb3 = evaluar_linea_base_orilla_rio(esc, lim, params_sim, params_apt)
+
+    for lb in (lb1, lb2, lb3):
+        assert 0.0 <= lb.evaluacion.f <= 1.0
+        assert 0.0 <= lb.evaluacion.E_hat <= 1.0
+        assert 0.0 <= lb.evaluacion.D <= 1.0
+        assert lb.estrategia.n_unidades_activas >= 1
+
+
+@pytest.mark.kg("validacion_robustez", "semilla_aleatoria")
+def test_validacion_robustez_reporta_media_y_desviacion():
+    esc, lim, params_sim, params_apt = _setup_rapido()
+    cfg = ParametrosAG(poblacion=6, k_torneo=3, elitismo=2, max_generaciones=2, paciencia_paro=2)
+    rob = ejecutar_validacion_robustez(
+        esc, lim, params_sim, params_apt, params_ag=cfg, semillas=(1, 2, 3)
+    )
+    assert rob.semillas == [1, 2, 3]
+    assert len(rob.mejores_f) == 3
+    assert rob.media_f == pytest.approx(float(np.mean(rob.mejores_f)))
+    assert rob.desviacion_f >= 0.0
+
+
+@pytest.mark.kg("analisis_sensibilidad")
+def test_analisis_sensibilidad_kappa_lambda_y_pesos():
+    esc, lim, params_sim, params_apt = _setup_rapido()
+    cfg = ParametrosAG(poblacion=6, k_torneo=3, elitismo=2, max_generaciones=2, paciencia_paro=2)
+    sens = ejecutar_analisis_sensibilidad(
+        esc,
+        lim,
+        params_sim,
+        params_apt,
+        params_ag=cfg,
+        factores_kappa=(0.5, 1.5),
+        factores_lambda=(0.5, 1.5),
+        variantes_pesos=((0.6, 0.1, 0.2, 0.1), (0.2, 0.2, 0.5, 0.1)),
+    )
+    assert [s.parametro for s in sens] == ["kappa", "lambda", "pesos_w"]
+    for s in sens:
+        assert len(s.mejores_f) == 2
+        assert all(0.0 <= f <= 1.0 for f in s.mejores_f)

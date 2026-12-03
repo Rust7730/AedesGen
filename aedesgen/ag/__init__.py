@@ -1,0 +1,45 @@
+"""Actividad 5: algoritmo genético, 3 líneas base, validación de robustez y sensibilidad."""
+
+from aedesgen.ag.algoritmo import (
+    ParametrosAG,
+    RegistroGeneracion,
+    ResultadoAG,
+    cruza_blx_alpha,
+    ejecutar_ag,
+    inicializar_poblacion,
+    mutacion_gaussiana,
+    recortar_a_rango,
+    seleccion_torneo,
+)
+from aedesgen.ag.lineas_base import (
+    ResultadoLineaBase,
+    evaluar_linea_base_aleatoria,
+    evaluar_linea_base_barrido,
+    evaluar_linea_base_orilla_rio,
+)
+from aedesgen.ag.validacion import (
+    ResultadoRobustez,
+    ResultadoSensibilidad,
+    ejecutar_analisis_sensibilidad,
+    ejecutar_validacion_robustez,
+)
+
+__all__ = [
+    "ParametrosAG",
+    "RegistroGeneracion",
+    "ResultadoAG",
+    "ResultadoLineaBase",
+    "ResultadoRobustez",
+    "ResultadoSensibilidad",
+    "cruza_blx_alpha",
+    "ejecutar_ag",
+    "ejecutar_analisis_sensibilidad",
+    "ejecutar_validacion_robustez",
+    "evaluar_linea_base_aleatoria",
+    "evaluar_linea_base_barrido",
+    "evaluar_linea_base_orilla_rio",
+    "inicializar_poblacion",
+    "mutacion_gaussiana",
+    "recortar_a_rango",
+    "seleccion_torneo",
+]
