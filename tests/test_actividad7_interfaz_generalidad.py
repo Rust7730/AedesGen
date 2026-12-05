@@ -352,22 +352,42 @@ def test_interfaz_recalcula_escenario_al_cambiar_limites_y_explora_flota():
     app.processEvents()
 
 
-def test_interfaz_permite_elegir_estrategias_del_ag():
+@pytest.mark.kg("interfaz_grafica", "parametros_interfaz")
+def test_interfaz_expone_estrategias_y_parametros_del_ag():
+    """Verifica el grupo '6 · Estrategias del AG' y habilitación dinámica de controles."""
     from PySide6.QtWidgets import QApplication
     from aedesgen.interfaz.app import VentanaAedesGen
 
     app = QApplication.instance() or QApplication([])
-    ventana = VentanaAedesGen()
-    ventana.combo_seleccion.setCurrentIndex(ventana.combo_seleccion.findData("ruleta"))
-    ventana.combo_cruza.setCurrentIndex(ventana.combo_cruza.findData("aritmetica"))
-    ventana.combo_mutacion.setCurrentIndex(ventana.combo_mutacion.findData("uniforme"))
-    ventana.spin_pc.setValue(0.8)
-    ventana.spin_pm.setValue(0.1)
-    ventana.spin_elite.setValue(3)
-    assert not ventana.spin_k.isEnabled() and not ventana.spin_alpha.isEnabled()
-    assert not ventana.spin_sigma.isEnabled()
-    p = ventana.leer_configuracion().a_parametros_ag()
-    assert (p.seleccion, p.cruza, p.mutacion) == ("ruleta", "aritmetica", "uniforme")
-    assert (p.prob_cruza, p.prob_mutacion, p.elitismo) == (0.8, 0.1, 3)
-    ventana.close()
+    v = VentanaAedesGen()
+
+    # Por defecto: Torneo + BLX + Gaussiana + Élite -> todos los parámetros propios habilitados
+    assert v.spin_k_torneo.isEnabled() is True
+    assert v.spin_alpha_blx.isEnabled() is True
+    assert v.spin_sigma_rel.isEnabled() is True
+    assert v.spin_elitismo.isEnabled() is True
+
+    # Cambiar a Ruleta + Aritmética + Uniforme + (μ+λ) -> deshabilita parámetros no aplicables
+    v.combo_seleccion.setCurrentIndex(1)  # ruleta
+    v.combo_cruza.setCurrentIndex(1)      # aritmetica
+    v.combo_mutacion.setCurrentIndex(1)   # uniforme
+    v.combo_reemplazo.setCurrentIndex(1)  # mu_mas_lambda
+    v.spin_prob_cruza.setValue(0.80)
+    v.spin_prob_mutacion.setValue(0.08)
+
+    assert v.spin_k_torneo.isEnabled() is False
+    assert v.spin_alpha_blx.isEnabled() is False
+    assert v.spin_sigma_rel.isEnabled() is False
+    assert v.spin_elitismo.isEnabled() is False
+
+    cfg = v.leer_configuracion()
+    p_ag = cfg.a_parametros_ag()
+    assert p_ag.metodo_seleccion == "ruleta"
+    assert p_ag.metodo_cruza == "aritmetica"
+    assert p_ag.metodo_mutacion == "uniforme"
+    assert p_ag.metodo_reemplazo == "mu_mas_lambda"
+    assert p_ag.prob_cruza == pytest.approx(0.80)
+    assert p_ag.prob_mutacion == pytest.approx(0.08)
+
+    v.close()
     app.processEvents()

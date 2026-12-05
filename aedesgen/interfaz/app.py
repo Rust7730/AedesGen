@@ -54,9 +54,6 @@ from PySide6.QtWidgets import (
 )
 
 from aedesgen.ag import (
-    CRUZAS,
-    MUTACIONES,
-    SELECCIONES,
     AnalisisEscenario,
     PlanEvaluado,
     ResultadoAG,
@@ -469,49 +466,62 @@ class VentanaAedesGen(QMainWindow):
         fa = QFormLayout(g_ag)
         self.spin_pob = self._int(4, 200, cfg_def.poblacion)
         self.spin_gen = self._int(1, 300, cfg_def.max_generaciones)
+        self.spin_paciencia = self._int(1, 300, cfg_def.paciencia_paro)
         self.spin_semilla = self._int(0, 999999, cfg_def.semilla)
         fa.addRow("Población", self.spin_pob)
         fa.addRow("Generaciones máx.", self.spin_gen)
+        fa.addRow("Paciencia de paro", self.spin_paciencia)
         fa.addRow("Semilla", self.spin_semilla)
-
-        # Estrategia y parámetros de cada etapa del AG
-        self.combo_seleccion = QComboBox()
-        for clave, nombre in SELECCIONES.items():
-            self.combo_seleccion.addItem(nombre, clave)
-        self.spin_k = self._int(2, 10, cfg_def.k_torneo)
-        self.combo_cruza = QComboBox()
-        for clave, nombre in CRUZAS.items():
-            self.combo_cruza.addItem(nombre, clave)
-        self.spin_pc = self._dbl(0.0, 1.0, cfg_def.prob_cruza, 0.05)
-        self.spin_alpha = self._dbl(0.0, 2.0, cfg_def.alpha_blx, 0.1)
-        self.combo_mutacion = QComboBox()
-        for clave, nombre in MUTACIONES.items():
-            self.combo_mutacion.addItem(nombre, clave)
-        self.spin_pm = self._dbl(0.0, 1.0, cfg_def.prob_mutacion, 0.01)
-        self.spin_sigma = self._dbl(0.01, 1.0, cfg_def.sigma_rel, 0.01)
-        self.spin_elite = self._int(0, 20, cfg_def.elitismo)
-        self.spin_paciencia = self._int(1, 300, cfg_def.paciencia_paro)
-        lbl_estr = QLabel("Estrategias por etapa")
-        lbl_estr.setStyleSheet("font-weight: 600; color: #0f766e; margin-top: 4px;")
-        fa.addRow(lbl_estr)
-        fa.addRow("Selección de padres", self.combo_seleccion)
-        fa.addRow("   Tamaño del torneo k", self.spin_k)
-        fa.addRow("Cruza", self.combo_cruza)
-        fa.addRow("   Probabilidad de cruza", self.spin_pc)
-        fa.addRow("   α de BLX", self.spin_alpha)
-        fa.addRow("Mutación", self.combo_mutacion)
-        fa.addRow("   Probabilidad por gen", self.spin_pm)
-        fa.addRow("   σ (fracción del rango)", self.spin_sigma)
-        fa.addRow("Poda: élite que pasa intacta", self.spin_elite)
-        fa.addRow("Paro: generaciones sin mejora", self.spin_paciencia)
-        for combo in (self.combo_seleccion, self.combo_cruza, self.combo_mutacion):
-            combo.currentIndexChanged.connect(lambda _i: self._actualizar_estrategias())
-        self._actualizar_estrategias()
         self.lbl_estimacion = QLabel(" ")
         self.lbl_estimacion.setObjectName("nota")
         self.lbl_estimacion.setWordWrap(True)
         fa.addRow(self.lbl_estimacion)
         lay_lat.addWidget(g_ag)
+
+        # 6. Estrategias del AG (selección, cruza, mutación y reemplazo)
+        g_est = QGroupBox("6 · Estrategias del AG")
+        fe = QFormLayout(g_est)
+        self.combo_seleccion = QComboBox()
+        self.combo_seleccion.addItem("Torneo", "torneo")
+        self.combo_seleccion.addItem("Ruleta proporcional", "ruleta")
+        self.combo_seleccion.addItem("Ranking lineal", "ranking")
+        self.spin_k_torneo = self._int(2, 20, cfg_def.k_torneo)
+
+        self.combo_cruza = QComboBox()
+        self.combo_cruza.addItem("BLX-α", "blx")
+        self.combo_cruza.addItem("Aritmética", "aritmetica")
+        self.combo_cruza.addItem("Uniforme", "uniforme")
+        self.spin_prob_cruza = self._dbl(0.0, 1.0, cfg_def.prob_cruza, 0.05)
+        self.spin_alpha_blx = self._dbl(0.0, 2.0, cfg_def.alpha_blx, 0.05)
+
+        self.combo_mutacion = QComboBox()
+        self.combo_mutacion.addItem("Gaussiana", "gaussiana")
+        self.combo_mutacion.addItem("Uniforme", "uniforme")
+        self.spin_prob_mutacion = self._dbl(0.0, 1.0, cfg_def.prob_mutacion, 0.01)
+        self.spin_sigma_rel = self._dbl(0.01, 1.0, cfg_def.sigma_rel, 0.02)
+
+        self.combo_reemplazo = QComboBox()
+        self.combo_reemplazo.addItem("Generacional con élite", "elitismo")
+        self.combo_reemplazo.addItem("(μ + λ) elitista", "mu_mas_lambda")
+        self.spin_elitismo = self._int(0, 50, cfg_def.elitismo)
+
+        fe.addRow("Selección", self.combo_seleccion)
+        fe.addRow("Tamaño de torneo (k)", self.spin_k_torneo)
+        fe.addRow("Cruza", self.combo_cruza)
+        fe.addRow("Probabilidad de cruza (p_c)", self.spin_prob_cruza)
+        fe.addRow("α de BLX", self.spin_alpha_blx)
+        fe.addRow("Mutación", self.combo_mutacion)
+        fe.addRow("Probabilidad de mutación (p_m)", self.spin_prob_mutacion)
+        fe.addRow("Desviación σ relativa", self.spin_sigma_rel)
+        fe.addRow("Reemplazo", self.combo_reemplazo)
+        fe.addRow("Élite (individuos)", self.spin_elitismo)
+
+        self.combo_seleccion.currentIndexChanged.connect(self._actualizar_controles_estrategias)
+        self.combo_cruza.currentIndexChanged.connect(self._actualizar_controles_estrategias)
+        self.combo_mutacion.currentIndexChanged.connect(self._actualizar_controles_estrategias)
+        self.combo_reemplazo.currentIndexChanged.connect(self._actualizar_controles_estrategias)
+        self._actualizar_controles_estrategias()
+        lay_lat.addWidget(g_est)
 
         # Avanzado (plegable)
         self.g_avanzado = QGroupBox("Opciones avanzadas del modelo")
@@ -776,12 +786,6 @@ class VentanaAedesGen(QMainWindow):
         sb.setValue(val)
         return sb
 
-    def _actualizar_estrategias(self) -> None:
-        """Activa solo los parámetros que usa la estrategia elegida."""
-        self.spin_k.setEnabled(self.combo_seleccion.currentData() == "torneo")
-        self.spin_alpha.setEnabled(self.combo_cruza.currentData() == "blx")
-        self.spin_sigma.setEnabled(self.combo_mutacion.currentData() == "gaussiana")
-
     def _on_avanzado(self, visible: bool) -> None:
         for w in self._contenido_avanzado:
             w.setVisible(visible)
@@ -855,6 +859,13 @@ class VentanaAedesGen(QMainWindow):
             texto += f" Sin datos de {', '.join(faltan)} en esta zona."
         self.lbl_pesos_efectivos.setText(texto)
 
+    def _actualizar_controles_estrategias(self) -> None:
+        """Habilita solo los parámetros que aplican a las estrategias seleccionadas."""
+        self.spin_k_torneo.setEnabled(self.combo_seleccion.currentData() == "torneo")
+        self.spin_alpha_blx.setEnabled(self.combo_cruza.currentData() == "blx")
+        self.spin_sigma_rel.setEnabled(self.combo_mutacion.currentData() == "gaussiana")
+        self.spin_elitismo.setEnabled(self.combo_reemplazo.currentData() == "elitismo")
+
     # ------------------------------------------------------------------ configuración y zona
     def leer_configuracion(self) -> ConfiguracionInterfaz:
         """Construye la configuración validada a partir de los controles actuales."""
@@ -876,17 +887,18 @@ class VentanaAedesGen(QMainWindow):
             E_min=self.spin_E_min.value() / 100.0,
             poblacion=self.spin_pob.value(),
             max_generaciones=self.spin_gen.value(),
-            semilla=self.spin_semilla.value(),
             paciencia_paro=self.spin_paciencia.value(),
-            seleccion=self.combo_seleccion.currentData(),
-            k_torneo=min(self.spin_k.value(), self.spin_pob.value()),
-            cruza=self.combo_cruza.currentData(),
-            prob_cruza=self.spin_pc.value(),
-            alpha_blx=self.spin_alpha.value(),
-            mutacion=self.combo_mutacion.currentData(),
-            prob_mutacion=self.spin_pm.value(),
-            sigma_rel=self.spin_sigma.value(),
-            elitismo=min(self.spin_elite.value(), self.spin_pob.value() - 1),
+            semilla=self.spin_semilla.value(),
+            metodo_seleccion=str(self.combo_seleccion.currentData()),
+            k_torneo=self.spin_k_torneo.value(),
+            metodo_cruza=str(self.combo_cruza.currentData()),
+            prob_cruza=self.spin_prob_cruza.value(),
+            alpha_blx=self.spin_alpha_blx.value(),
+            metodo_mutacion=str(self.combo_mutacion.currentData()),
+            prob_mutacion=self.spin_prob_mutacion.value(),
+            sigma_rel=self.spin_sigma_rel.value(),
+            metodo_reemplazo=str(self.combo_reemplazo.currentData()),
+            elitismo=self.spin_elitismo.value(),
         )
 
     def cargar_escenario_actual(self) -> EscenarioCiudad:
@@ -1201,8 +1213,6 @@ class VentanaAedesGen(QMainWindow):
             f"Pesos efectivos: {self.escenario_actual.mapa_riesgo.pesos_efectivos}",
             f"Etiqueta: q ∈ [{cfg.q_min:.2f}, {cfg.q_max:.2f}] L/km | κ = {cfg.kappa:.1f} m²/(L·s)",
             f"Meta Ê_min: {cfg.E_min * 100:.0f} % | Presupuesto B: {_mxn(cfg.B)} | Qmax: {cfg.Q_max:.1f} L",
-            f"Estrategias: selección {SELECCIONES[cfg.seleccion]}, cruza {CRUZAS[cfg.cruza]} (p={cfg.prob_cruza:.2f}), "
-            f"mutación {MUTACIONES[cfg.mutacion]} (p={cfg.prob_mutacion:.2f}), élite {cfg.elitismo}",
             f"Evaluaciones del AG: {res.evaluaciones} | Generaciones: {res.generaciones_ejecutadas} "
             f"({res.motivo_paro}) | Semilla: {res.semilla}",
             "" if res.top3_diverso else "Aviso: no hubo 3 planes suficientemente distintos; se completó con los siguientes mejores.",

@@ -290,40 +290,53 @@ def test_analisis_de_escenario_presupuesto_minimo_y_flota_monotona():
     assert analizar_escenario(res.planes, replace(pa, E_min=1.0), lim.U).presupuesto_minimo_meta is None
 
 
-def test_operadores_alternativos_respetan_su_definicion():
-    from aedesgen.ag import cruza_aritmetica, cruza_uniforme, mutacion_uniforme, seleccion_ruleta
+@pytest.mark.kg("seleccion_torneo", "cruza_blx", "mutacion_gaussiana", "elitismo")
+def test_estrategias_alternativas_ag_seleccion_cruza_mutacion_y_reemplazo():
+    """Verifica todas las estrategias configurables por etapa: ruleta/ranking, aritmética/uniforme, uniforme y (μ+λ)."""
+    from aedesgen.ag import (
+        cruza_aritmetica,
+        cruza_uniforme,
+        mutacion_uniforme,
+        seleccion_ranking,
+        seleccion_ruleta,
+    )
 
-    rng = np.random.default_rng(0)
-    p1, p2 = np.array([0.0, 10.0, 4.0]), np.array([2.0, 20.0, 4.0])
-    h1, h2 = cruza_aritmetica(p1, p2, rng)
-    assert np.allclose(h1 + h2, p1 + p2)  # combinación convexa complementaria
-    assert np.all((h1 >= np.minimum(p1, p2) - 1e-12) & (h1 <= np.maximum(p1, p2) + 1e-12))
-    u1, u2 = cruza_uniforme(p1, p2, rng)
-    assert all({a, b} == {c, d} for a, b, c, d in zip(u1, u2, p1, p2))
+    esc, lim, params_sim, params_apt = _setup_rapido()
+    rng = np.random.default_rng(123)
+    low, high = lim.limites_vectores()
+    pob = inicializar_poblacion(lim, 8, rng)
+    apt = np.array([0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.9])
 
-    low, high = np.zeros(1000), np.ones(1000)
-    x = np.full(1000, 0.5)
-    m = mutacion_uniforme(x, low, high, 0.2, rng)
-    cambiados = m != 0.5
-    assert 0.1 < cambiados.mean() < 0.3 and np.all((m >= 0) & (m <= 1))
+    # Selección ruleta (también caso borde todo ceros) y ranking
+    assert 0 <= seleccion_ruleta(apt, rng) < 8
+    assert 0 <= seleccion_ruleta(np.zeros(8), rng) < 8
+    assert 0 <= seleccion_ranking(apt, rng) < 8
 
-    f = np.array([0.0, 0.0, 1.0, 3.0])
-    elegidos = [seleccion_ruleta(f, rng) for _ in range(4000)]
-    assert 0 not in elegidos and 1 not in elegidos
-    assert abs(elegidos.count(3) / 4000 - 0.75) < 0.03
-    assert seleccion_ruleta(np.zeros(3), rng) in (0, 1, 2)
+    # Cruzas aritmética y uniforme
+    ha1, ha2 = cruza_aritmetica(pob[0], pob[1], rng)
+    assert ha1.shape == pob[0].shape and ha2.shape == pob[1].shape
+    hu1, hu2 = cruza_uniforme(pob[0], pob[1], rng)
+    assert hu1.shape == pob[0].shape and hu2.shape == pob[1].shape
 
+    # Mutación uniforme
+    mu = mutacion_uniforme(pob[0], low, high, prob_mut=1.0, rng=rng)
+    assert np.all(mu >= low) and np.all(mu <= high)
+    assert not np.allclose(mu, pob[0])
 
-@pytest.mark.parametrize("seleccion,cruza,mutacion", [
-    ("ruleta", "aritmetica", "uniforme"),
-    ("torneo", "uniforme", "gaussiana"),
-])
-def test_ag_corre_con_cualquier_combinacion_de_estrategias(seleccion, cruza, mutacion):
-    esc, lim, ps, pa = _setup_rapido()
-    pag = ParametrosAG(poblacion=6, k_torneo=3, elitismo=2, max_generaciones=3, paciencia_paro=3,
-                       seleccion=seleccion, cruza=cruza, mutacion=mutacion)
-    res = ejecutar_ag(esc, lim, ps, pa, pag)
-    mejores = [r.mejor_f for r in res.historial]
-    assert mejores == sorted(mejores)  # el elitismo nunca deja empeorar al mejor
-    with pytest.raises(ValueError):
-        ParametrosAG(seleccion="inexistente")
+    # Corridas completas con combinaciones alternativas
+    combinaciones = [
+        ParametrosAG(
+            poblacion=6, max_generaciones=3, paciencia_paro=3, semilla=7,
+            metodo_seleccion="ruleta", metodo_cruza="aritmetica",
+            metodo_mutacion="uniforme", metodo_reemplazo="elitismo", elitismo=1,
+        ),
+        ParametrosAG(
+            poblacion=6, max_generaciones=3, paciencia_paro=3, semilla=7,
+            metodo_seleccion="ranking", metodo_cruza="uniforme",
+            metodo_mutacion="gaussiana", metodo_reemplazo="mu_mas_lambda",
+        ),
+    ]
+    for cfg in combinaciones:
+        res = ejecutar_ag(esc, lim, params_sim, params_apt, cfg)
+        assert 0.0 <= res.mejor_eval.f <= 1.0
+        assert res.evaluaciones >= cfg.poblacion

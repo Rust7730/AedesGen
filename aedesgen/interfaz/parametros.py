@@ -57,19 +57,20 @@ class ConfiguracionInterfaz:
     K_ref: float | None = None
     E_min: float = 0.50  # Meta mínima de riesgo eliminado Ê_min ∈ [0, 1] (50 % por defecto)
 
-    # Algoritmo genético (§12)
+    # Algoritmo genético (§12) y estrategias por etapa
     poblacion: int = 80
     max_generaciones: int = 150
     paciencia_paro: int = 30
     semilla: int = 42
-    seleccion: str = "torneo"
+    metodo_seleccion: str = "torneo"
     k_torneo: int = 3
-    cruza: str = "blx"
+    metodo_cruza: str = "blx"
     prob_cruza: float = 0.9
     alpha_blx: float = 0.5
-    mutacion: str = "gaussiana"
+    metodo_mutacion: str = "gaussiana"
     prob_mutacion: float = 0.05
     sigma_rel: float = 0.10
+    metodo_reemplazo: str = "elitismo"
     elitismo: int = 2
 
     def pesos_normalizados(self, tiene_criaderos: bool = True) -> tuple[float, float, float, float]:
@@ -135,18 +136,19 @@ class ConfiguracionInterfaz:
     def a_parametros_ag(self) -> ParametrosAG:
         return ParametrosAG(
             poblacion=self.poblacion,
+            k_torneo=min(self.k_torneo, self.poblacion),
+            alpha_blx=self.alpha_blx,
+            prob_cruza=self.prob_cruza,
+            prob_mutacion=self.prob_mutacion,
+            sigma_rel=self.sigma_rel,
+            elitismo=min(self.elitismo, self.poblacion - 1),
             max_generaciones=self.max_generaciones,
             paciencia_paro=self.paciencia_paro,
             semilla=self.semilla,
-            seleccion=self.seleccion,
-            k_torneo=self.k_torneo,
-            cruza=self.cruza,
-            prob_cruza=self.prob_cruza,
-            alpha_blx=self.alpha_blx,
-            mutacion=self.mutacion,
-            prob_mutacion=self.prob_mutacion,
-            sigma_rel=self.sigma_rel,
-            elitismo=self.elitismo,
+            metodo_seleccion=self.metodo_seleccion,
+            metodo_cruza=self.metodo_cruza,
+            metodo_mutacion=self.metodo_mutacion,
+            metodo_reemplazo=self.metodo_reemplazo,
         )
 
     def a_limites_cromosoma(self, rejilla: RejillaEspacial) -> LimitesCromosoma:
