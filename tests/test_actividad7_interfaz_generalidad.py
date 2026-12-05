@@ -350,3 +350,44 @@ def test_interfaz_recalcula_escenario_al_cambiar_limites_y_explora_flota():
     assert ventana.vista_sim.combo_plan.currentText().startswith("Hipotético")
     ventana.close()
     app.processEvents()
+
+
+@pytest.mark.kg("interfaz_grafica", "parametros_interfaz")
+def test_interfaz_expone_estrategias_y_parametros_del_ag():
+    """Verifica el grupo '6 · Estrategias del AG' y habilitación dinámica de controles."""
+    from PySide6.QtWidgets import QApplication
+    from aedesgen.interfaz.app import VentanaAedesGen
+
+    app = QApplication.instance() or QApplication([])
+    v = VentanaAedesGen()
+
+    # Por defecto: Torneo + BLX + Gaussiana + Élite -> todos los parámetros propios habilitados
+    assert v.spin_k_torneo.isEnabled() is True
+    assert v.spin_alpha_blx.isEnabled() is True
+    assert v.spin_sigma_rel.isEnabled() is True
+    assert v.spin_elitismo.isEnabled() is True
+
+    # Cambiar a Ruleta + Aritmética + Uniforme + (μ+λ) -> deshabilita parámetros no aplicables
+    v.combo_seleccion.setCurrentIndex(1)  # ruleta
+    v.combo_cruza.setCurrentIndex(1)      # aritmetica
+    v.combo_mutacion.setCurrentIndex(1)   # uniforme
+    v.combo_reemplazo.setCurrentIndex(1)  # mu_mas_lambda
+    v.spin_prob_cruza.setValue(0.80)
+    v.spin_prob_mutacion.setValue(0.08)
+
+    assert v.spin_k_torneo.isEnabled() is False
+    assert v.spin_alpha_blx.isEnabled() is False
+    assert v.spin_sigma_rel.isEnabled() is False
+    assert v.spin_elitismo.isEnabled() is False
+
+    cfg = v.leer_configuracion()
+    p_ag = cfg.a_parametros_ag()
+    assert p_ag.metodo_seleccion == "ruleta"
+    assert p_ag.metodo_cruza == "aritmetica"
+    assert p_ag.metodo_mutacion == "uniforme"
+    assert p_ag.metodo_reemplazo == "mu_mas_lambda"
+    assert p_ag.prob_cruza == pytest.approx(0.80)
+    assert p_ag.prob_mutacion == pytest.approx(0.08)
+
+    v.close()
+    app.processEvents()

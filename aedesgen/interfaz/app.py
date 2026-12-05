@@ -466,15 +466,62 @@ class VentanaAedesGen(QMainWindow):
         fa = QFormLayout(g_ag)
         self.spin_pob = self._int(4, 200, cfg_def.poblacion)
         self.spin_gen = self._int(1, 300, cfg_def.max_generaciones)
+        self.spin_paciencia = self._int(1, 300, cfg_def.paciencia_paro)
         self.spin_semilla = self._int(0, 999999, cfg_def.semilla)
         fa.addRow("Población", self.spin_pob)
         fa.addRow("Generaciones máx.", self.spin_gen)
+        fa.addRow("Paciencia de paro", self.spin_paciencia)
         fa.addRow("Semilla", self.spin_semilla)
         self.lbl_estimacion = QLabel(" ")
         self.lbl_estimacion.setObjectName("nota")
         self.lbl_estimacion.setWordWrap(True)
         fa.addRow(self.lbl_estimacion)
         lay_lat.addWidget(g_ag)
+
+        # 6. Estrategias del AG (selección, cruza, mutación y reemplazo)
+        g_est = QGroupBox("6 · Estrategias del AG")
+        fe = QFormLayout(g_est)
+        self.combo_seleccion = QComboBox()
+        self.combo_seleccion.addItem("Torneo", "torneo")
+        self.combo_seleccion.addItem("Ruleta proporcional", "ruleta")
+        self.combo_seleccion.addItem("Ranking lineal", "ranking")
+        self.spin_k_torneo = self._int(2, 20, cfg_def.k_torneo)
+
+        self.combo_cruza = QComboBox()
+        self.combo_cruza.addItem("BLX-α", "blx")
+        self.combo_cruza.addItem("Aritmética", "aritmetica")
+        self.combo_cruza.addItem("Uniforme", "uniforme")
+        self.spin_prob_cruza = self._dbl(0.0, 1.0, cfg_def.prob_cruza, 0.05)
+        self.spin_alpha_blx = self._dbl(0.0, 2.0, cfg_def.alpha_blx, 0.05)
+
+        self.combo_mutacion = QComboBox()
+        self.combo_mutacion.addItem("Gaussiana", "gaussiana")
+        self.combo_mutacion.addItem("Uniforme", "uniforme")
+        self.spin_prob_mutacion = self._dbl(0.0, 1.0, cfg_def.prob_mutacion, 0.01)
+        self.spin_sigma_rel = self._dbl(0.01, 1.0, cfg_def.sigma_rel, 0.02)
+
+        self.combo_reemplazo = QComboBox()
+        self.combo_reemplazo.addItem("Generacional con élite", "elitismo")
+        self.combo_reemplazo.addItem("(μ + λ) elitista", "mu_mas_lambda")
+        self.spin_elitismo = self._int(0, 50, cfg_def.elitismo)
+
+        fe.addRow("Selección", self.combo_seleccion)
+        fe.addRow("Tamaño de torneo (k)", self.spin_k_torneo)
+        fe.addRow("Cruza", self.combo_cruza)
+        fe.addRow("Probabilidad de cruza (p_c)", self.spin_prob_cruza)
+        fe.addRow("α de BLX", self.spin_alpha_blx)
+        fe.addRow("Mutación", self.combo_mutacion)
+        fe.addRow("Probabilidad de mutación (p_m)", self.spin_prob_mutacion)
+        fe.addRow("Desviación σ relativa", self.spin_sigma_rel)
+        fe.addRow("Reemplazo", self.combo_reemplazo)
+        fe.addRow("Élite (individuos)", self.spin_elitismo)
+
+        self.combo_seleccion.currentIndexChanged.connect(self._actualizar_controles_estrategias)
+        self.combo_cruza.currentIndexChanged.connect(self._actualizar_controles_estrategias)
+        self.combo_mutacion.currentIndexChanged.connect(self._actualizar_controles_estrategias)
+        self.combo_reemplazo.currentIndexChanged.connect(self._actualizar_controles_estrategias)
+        self._actualizar_controles_estrategias()
+        lay_lat.addWidget(g_est)
 
         # Avanzado (plegable)
         self.g_avanzado = QGroupBox("Opciones avanzadas del modelo")
@@ -812,6 +859,13 @@ class VentanaAedesGen(QMainWindow):
             texto += f" Sin datos de {', '.join(faltan)} en esta zona."
         self.lbl_pesos_efectivos.setText(texto)
 
+    def _actualizar_controles_estrategias(self) -> None:
+        """Habilita solo los parámetros que aplican a las estrategias seleccionadas."""
+        self.spin_k_torneo.setEnabled(self.combo_seleccion.currentData() == "torneo")
+        self.spin_alpha_blx.setEnabled(self.combo_cruza.currentData() == "blx")
+        self.spin_sigma_rel.setEnabled(self.combo_mutacion.currentData() == "gaussiana")
+        self.spin_elitismo.setEnabled(self.combo_reemplazo.currentData() == "elitismo")
+
     # ------------------------------------------------------------------ configuración y zona
     def leer_configuracion(self) -> ConfiguracionInterfaz:
         """Construye la configuración validada a partir de los controles actuales."""
@@ -833,7 +887,18 @@ class VentanaAedesGen(QMainWindow):
             E_min=self.spin_E_min.value() / 100.0,
             poblacion=self.spin_pob.value(),
             max_generaciones=self.spin_gen.value(),
+            paciencia_paro=self.spin_paciencia.value(),
             semilla=self.spin_semilla.value(),
+            metodo_seleccion=str(self.combo_seleccion.currentData()),
+            k_torneo=self.spin_k_torneo.value(),
+            metodo_cruza=str(self.combo_cruza.currentData()),
+            prob_cruza=self.spin_prob_cruza.value(),
+            alpha_blx=self.spin_alpha_blx.value(),
+            metodo_mutacion=str(self.combo_mutacion.currentData()),
+            prob_mutacion=self.spin_prob_mutacion.value(),
+            sigma_rel=self.spin_sigma_rel.value(),
+            metodo_reemplazo=str(self.combo_reemplazo.currentData()),
+            elitismo=self.spin_elitismo.value(),
         )
 
     def cargar_escenario_actual(self) -> EscenarioCiudad:

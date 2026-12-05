@@ -17,9 +17,15 @@ from aedesgen.decodificador.rutas import EstrategiaDecodificada, LimitesCromosom
 from aedesgen.simulador.concentracion import ParametrosSimulador, ResultadoSimulacion
 
 
+ESTRATEGIAS_SELECCION = ("torneo", "ruleta", "ranking")
+ESTRATEGIAS_CRUZA = ("blx", "aritmetica", "uniforme")
+ESTRATEGIAS_MUTACION = ("gaussiana", "uniforme")
+ESTRATEGIAS_REEMPLAZO = ("elitismo", "mu_mas_lambda")
+
+
 @dataclass(frozen=True)
 class ParametrosAG:
-    """Hiperparámetros del algoritmo genético (§12)."""
+    """Hiperparámetros y estrategias configurables del algoritmo genético (§12)."""
 
     poblacion: int = 80
     k_torneo: int = 3
@@ -32,6 +38,10 @@ class ParametrosAG:
     paciencia_paro: int = 30
     umbral_mejora_rel: float = 0.001  # 0.1 %
     semilla: int = 42
+    metodo_seleccion: str = "torneo"
+    metodo_cruza: str = "blx"
+    metodo_mutacion: str = "gaussiana"
+    metodo_reemplazo: str = "elitismo"
 
     def __post_init__(self) -> None:
         if self.poblacion < 2:
@@ -50,6 +60,14 @@ class ParametrosAG:
             raise ValueError("elitismo debe estar en [0, poblacion - 1].")
         if self.max_generaciones < 1 or self.paciencia_paro < 1:
             raise ValueError("max_generaciones y paciencia_paro deben ser >= 1.")
+        if self.metodo_seleccion not in ESTRATEGIAS_SELECCION:
+            raise ValueError(f"metodo_seleccion inválido: {self.metodo_seleccion}")
+        if self.metodo_cruza not in ESTRATEGIAS_CRUZA:
+            raise ValueError(f"metodo_cruza inválido: {self.metodo_cruza}")
+        if self.metodo_mutacion not in ESTRATEGIAS_MUTACION:
+            raise ValueError(f"metodo_mutacion inválido: {self.metodo_mutacion}")
+        if self.metodo_reemplazo not in ESTRATEGIAS_REEMPLAZO:
+            raise ValueError(f"metodo_reemplazo inválido: {self.metodo_reemplazo}")
 
 
 @dataclass
@@ -181,6 +199,44 @@ def seleccion_torneo(
     return int(candidatos[ganador_local])
 
 
+def seleccion_ruleta(
+    aptitudes: np.ndarray,
+    rng: np.random.Generator,
+) -> int:
+    """Selección proporcional por ruleta; si todas las aptitudes son 0 usa distribución uniforme."""
+    pesos = np.maximum(aptitudes, 0.0)
+    total = float(np.sum(pesos))
+    if total <= 0.0:
+        return int(rng.integers(0, aptitudes.shape[0]))
+    probs = pesos / total
+    return int(rng.choice(aptitudes.shape[0], p=probs))
+
+
+def seleccion_ranking(
+    aptitudes: np.ndarray,
+    rng: np.random.Generator,
+) -> int:
+    """Selección por rango lineal (inmune a escala de f y sin presión extrema)."""
+    n = aptitudes.shape[0]
+    orden_asc = np.argsort(aptitudes)
+    pesos = np.empty(n, dtype=float)
+    pesos[orden_asc] = np.arange(1, n + 1, dtype=float)
+    probs = pesos / float(np.sum(pesos))
+    return int(rng.choice(n, p=probs))
+
+
+def seleccionar_padre(
+    aptitudes: np.ndarray,
+    cfg: ParametrosAG,
+    rng: np.random.Generator,
+) -> int:
+    if cfg.metodo_seleccion == "torneo":
+        return seleccion_torneo(aptitudes, cfg.k_torneo, rng)
+    if cfg.metodo_seleccion == "ruleta":
+        return seleccion_ruleta(aptitudes, rng)
+    return seleccion_ranking(aptitudes, rng)
+
+
 def cruza_blx_alpha(
     p1: np.ndarray,
     p2: np.ndarray,
@@ -196,6 +252,43 @@ def cruza_blx_alpha(
     h1 = rng.uniform(a, b)
     h2 = rng.uniform(a, b)
     return h1, h2
+
+
+def cruza_aritmetica(
+    p1: np.ndarray,
+    p2: np.ndarray,
+    rng: np.random.Generator,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Cruza aritmética convexa: combinación lineal aleatoria γ·p1 + (1 − γ)·p2."""
+    gamma = float(rng.uniform(0.0, 1.0))
+    h1 = gamma * p1 + (1.0 - gamma) * p2
+    h2 = (1.0 - gamma) * p1 + gamma * p2
+    return h1, h2
+
+
+def cruza_uniforme(
+    p1: np.ndarray,
+    p2: np.ndarray,
+    rng: np.random.Generator,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Cruza uniforme por gen: intercambia cada gen con probabilidad 0.5."""
+    mascara = rng.random(p1.shape) < 0.5
+    h1 = np.where(mascara, p1, p2)
+    h2 = np.where(mascara, p2, p1)
+    return h1, h2
+
+
+def cruzar_padres(
+    p1: np.ndarray,
+    p2: np.ndarray,
+    cfg: ParametrosAG,
+    rng: np.random.Generator,
+) -> tuple[np.ndarray, np.ndarray]:
+    if cfg.metodo_cruza == "blx":
+        return cruza_blx_alpha(p1, p2, cfg.alpha_blx, rng)
+    if cfg.metodo_cruza == "aritmetica":
+        return cruza_aritmetica(p1, p2, rng)
+    return cruza_uniforme(p1, p2, rng)
 
 
 def mutacion_gaussiana(
@@ -214,6 +307,33 @@ def mutacion_gaussiana(
         ruido = rng.normal(0.0, sigmas[mascara])
         hijo[mascara] += ruido
     return hijo
+
+
+def mutacion_uniforme(
+    x: np.ndarray,
+    low: np.ndarray,
+    high: np.ndarray,
+    prob_mut: float,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Aplica mutación uniforme por gen: reemplaza genes mutados por U[low, high]."""
+    hijo = x.copy()
+    mascara = rng.random(x.shape) < prob_mut
+    if np.any(mascara):
+        hijo[mascara] = rng.uniform(low[mascara], high[mascara])
+    return hijo
+
+
+def mutar_individuo(
+    x: np.ndarray,
+    low: np.ndarray,
+    high: np.ndarray,
+    cfg: ParametrosAG,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    if cfg.metodo_mutacion == "gaussiana":
+        return mutacion_gaussiana(x, low, high, cfg.prob_mutacion, cfg.sigma_rel, rng)
+    return mutacion_uniforme(x, low, high, cfg.prob_mutacion, rng)
 
 
 def recortar_a_rango(x: np.ndarray, limites: LimitesCromosoma) -> np.ndarray:
@@ -321,38 +441,58 @@ def ejecutar_ag(
         if gen == cfg.max_generaciones - 1:
             break
 
-        # Nueva generación: elitismo + selección torneo + BLX-α + mutación + recorte
-        nueva_pob = np.empty_like(poblacion)
-        for e in range(cfg.elitismo):
-            nueva_pob[e] = poblacion[int(orden[e])].copy()
+        # Nueva generación con estrategias configurables de selección, cruza, mutación y reemplazo
+        def _generar_hijos(cantidad: int) -> np.ndarray:
+            hijos = np.empty((cantidad, limites.n_genes), dtype=float)
+            pos = 0
+            while pos < cantidad:
+                i1 = seleccionar_padre(aptitudes, cfg, rng)
+                i2 = seleccionar_padre(aptitudes, cfg, rng)
+                p1, p2 = poblacion[i1], poblacion[i2]
 
-        cursor = cfg.elitismo
-        while cursor < cfg.poblacion:
-            i1 = seleccion_torneo(aptitudes, cfg.k_torneo, rng)
-            i2 = seleccion_torneo(aptitudes, cfg.k_torneo, rng)
-            p1, p2 = poblacion[i1], poblacion[i2]
+                if rng.random() < cfg.prob_cruza:
+                    h1, h2 = cruzar_padres(p1, p2, cfg, rng)
+                else:
+                    h1, h2 = p1.copy(), p2.copy()
 
-            if rng.random() < cfg.prob_cruza:
-                h1, h2 = cruza_blx_alpha(p1, p2, cfg.alpha_blx, rng)
-            else:
-                h1, h2 = p1.copy(), p2.copy()
+                hijos[pos] = recortar_a_rango(mutar_individuo(h1, low, high, cfg, rng), limites)
+                pos += 1
+                if pos < cantidad:
+                    hijos[pos] = recortar_a_rango(mutar_individuo(h2, low, high, cfg, rng), limites)
+                    pos += 1
+            return hijos
 
-            h1 = recortar_a_rango(
-                mutacion_gaussiana(h1, low, high, cfg.prob_mutacion, cfg.sigma_rel, rng),
-                limites,
-            )
-            nueva_pob[cursor] = h1
-            cursor += 1
-
-            if cursor < cfg.poblacion:
-                h2 = recortar_a_rango(
-                    mutacion_gaussiana(h2, low, high, cfg.prob_mutacion, cfg.sigma_rel, rng),
-                    limites,
+        if cfg.metodo_reemplazo == "mu_mas_lambda":
+            hijos = _generar_hijos(cfg.poblacion)
+            apt_hijos = np.empty(cfg.poblacion, dtype=float)
+            for j in range(cfg.poblacion):
+                ev_h, est_h, _ = evaluar_cromosoma(
+                    hijos[j], escenario, limites, params_sim, params_apt, guardar_historial=False
                 )
-                nueva_pob[cursor] = h2
-                cursor += 1
-
-        poblacion = nueva_pob
+                n_evaluaciones += 1
+                apt_hijos[j] = ev_h.f
+                firma_h = firma_rutas(est_h)
+                previo_h = archivo.get(firma_h)
+                if previo_h is None or ev_h.f > previo_h[0]:
+                    archivo[firma_h] = (
+                        ev_h.f, hijos[j].copy(), calles_fumigadas(est_h), len(est_h.rutas_activas), ev_h
+                    )
+                if ev_h.factible and (alt_factible is None or ev_h.f > alt_factible[0]):
+                    alt_factible = (ev_h.f, hijos[j].copy())
+                if ev_h.cumple_meta and (alt_cumple is None or ev_h.f > alt_cumple[0]):
+                    alt_cumple = (ev_h.f, hijos[j].copy())
+            comb_pob = np.vstack([poblacion, hijos])
+            comb_apt = np.concatenate([aptitudes, apt_hijos])
+            mejores_idx = np.argsort(-comb_apt)[: cfg.poblacion]
+            poblacion = comb_pob[mejores_idx].copy()
+        else:
+            nueva_pob = np.empty_like(poblacion)
+            for e in range(cfg.elitismo):
+                nueva_pob[e] = poblacion[int(orden[e])].copy()
+            faltantes = cfg.poblacion - cfg.elitismo
+            if faltantes > 0:
+                nueva_pob[cfg.elitismo :] = _generar_hijos(faltantes)
+            poblacion = nueva_pob
 
     # Top 3 de estrategias DISTINTAS: firma de rutas diferente y, además, otro número de unidades
     # o a lo más 50 % de calles fumigadas en común (seleccionar_top_diverso) entre todo lo evaluado.
